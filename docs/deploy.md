@@ -65,8 +65,8 @@ seconds to a few minutes. The server is built for that:
 - **A stop that finishes its work.** On SIGTERM the server takes no new requests or scheduled work, ends the
   live-update streams (the pages reconnect to the other server), and exits once the requests it accepted and the
   work it started have finished: backup dumps, uploads and copies, restores, moves, compactions. Docker kills it when
-  its stop timeout runs out: `docker-compose.yml` sets `stop_grace_period: 10m`. That covers a move and a restore of a
-  few dozen workflows, which cannot recover when they are cut. While a server stops it keeps the lead, so the
+  its stop timeout runs out: `docker-compose.yml` sets `stop_grace_period: 10m`, meant for a move and a restore, which
+  cannot recover when they are cut and have no time limit of their own. While a server stops it keeps the lead, so the
   scheduled work waits until it exits; a longer period would make that wait longer. Work cut by the timeout recovers
   as after any restart: a copy is written again by the next leader, a backup run whose archive never arrived fails
   after its wait, and a cut restore is marked unknown.
@@ -119,8 +119,11 @@ a downgrade, which only restoring the n8n-ops database backup into the earlier r
 Use it for a newer release that cannot run beside the running one, for a server that is stopped or missing, and for
 the other states the rollout refuses, never to go back to an earlier release. Before an update, make sure that the n8n-ops database backup (Backups → n8n-ops database)
 is recent: a release cannot go back to an earlier one after its migrations ran. When the release notes of a release
-since the running one say that `docker-compose.yml` changed, copy the new release's `docker-compose.yml` over the
-installation's first.
+since the running one say that `docker-compose.yml` changed, first replace the installation's `docker-compose.yml`
+with the new release's and keep `.env`. Carry over what the installation changed in its copy, such as other host
+folders for `./data`, `./postgres-data` or `./backups`: a server that finds no app key in its data folder makes a new
+one, and it can then no longer read the secrets stored in the database. The stop below cuts a restore or a move that
+runs longer than the stop timeout, so update when none is under way.
 
 Run this in the folder of `docker-compose.yml` and `.env`, with the new release in `NEW`. It pulls the image first
 and changes nothing when the pull fails. It then sets `VERSION` in `.env` (in the file a symbolic link points to, if
@@ -151,4 +154,5 @@ VERSION="$NEW" docker compose exec -T -u node server node -e 'fetch("http://127.
 (`docker inspect -f '{{.Config.Image}}' <container>`), that it is healthy and receives requests, then stop the other
 with `docker stop <container>`, which honours the stop grace period, and remove it with `docker rm <container>`. A
 container left unhealthy by a drain whose rollout was interrupted is removed the same way; when it is the only one,
-`docker restart <container>` brings it back, because the server clears the drain when its container starts.
+`docker restart <container>` brings it back: the server of a release after 0.21.0 clears the drain when its container
+starts, and the `tmpfs` on `/tmp` in `docker-compose.yml` clears it for every release.

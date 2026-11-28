@@ -18,11 +18,10 @@ name: n8n-ops
 
 services:
   server:
-    image: ghcr.io/shlomiporush/n8n-ops:${VERSION:?Set VERSION in .env to the release to run}
-    # No container_name: scripts/update.sh updates the server with docker rollout, which runs the new
-    # container beside the old one for a moment, and a fixed name allows only one. Reach it with
-    # "docker compose exec server ...". Traefik sends requests to a container only once its health
-    # check passes.
+    image: ghcr.io/shlomiporush/n8n-ops:${VERSION}
+    # No container_name: an update with docker rollout runs the new container beside the old one for
+    # a moment, and a fixed name allows only one. Reach it with "docker compose exec server ...".
+    # Traefik sends requests to a container only once the image's health check passes.
     security_opt:
       - no-new-privileges:true
     # The image starts as root only to hand ./data to node, then runs the server as node with no
@@ -48,6 +47,9 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
+    # On stop the server finishes the requests and work it started; a move or a restore cut short
+    # does not recover. While it stops it keeps the lead, so scheduled work waits until it exits.
+    stop_grace_period: 10m
     env_file:
       - .env
     networks:
@@ -61,17 +63,10 @@ services:
       - "traefik.docker.network=traefik"
       - "traefik.http.services.n8n-ops.loadbalancer.server.port=8080"
       - "traefik.http.routers.n8n-ops.entrypoints=https"
-      - "traefik.http.routers.n8n-ops.rule=Host(`${DOMAIN:?Set DOMAIN in .env}`)"
+      - "traefik.http.routers.n8n-ops.rule=Host(`${DOMAIN}`)"
       - "traefik.http.routers.n8n-ops.tls=true"
       - "traefik.http.routers.n8n-ops.service=n8n-ops"
       - "traefik.http.routers.n8n-ops.middlewares=default@file"
-    # Calls /healthz/ready, which includes the database; the same check as the image's, written out here.
-    healthcheck:
-      test: ["CMD", "as-node", "node", "dist/healthcheck.js"]
-      interval: 10s
-      timeout: 5s
-      start_period: 30s
-      retries: 3
     depends_on:
       postgres:
         condition: service_healthy
@@ -116,9 +111,9 @@ services:
     command: ["postgres"]
     # Only its own three values: the server's secrets in .env never reach this container.
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
-      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       # PostgreSQL 18 keeps its data in a versioned directory under /var/lib/postgresql.
       - ./postgres-data:/var/lib/postgresql

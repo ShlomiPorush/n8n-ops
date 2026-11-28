@@ -119,10 +119,11 @@ a downgrade, which only restoring the n8n-ops database backup into the earlier r
 Use it for a newer release that cannot run beside the running one, for a server that is stopped or missing, and for
 the other states the rollout refuses, never to go back to an earlier release. Before an update, make sure that the n8n-ops database backup (Backups → n8n-ops database)
 is recent: a release cannot go back to an earlier one after its migrations ran. When the release notes of a release
-since the running one say that `docker-compose.yml` changed, first replace the installation's `docker-compose.yml`
-with the new release's and keep `.env`. Carry over what the installation changed in its copy, such as other host
-folders for `./data`, `./postgres-data` or `./backups`: a server that finds no app key in its data folder makes a new
-one, and it can then no longer read the secrets stored in the database. The stop below cuts a restore or a move that
+since the running one say that `docker-compose.yml` changed, download the new release's file beside the
+installation's, carry over into it what the installation changed in its own copy, such as other host folders for
+`./data`, `./postgres-data` or `./backups`, and only then put it in place of the old one. Keep `.env`. A server that
+finds no app key in its data folder makes a new one, and it can then no longer read the secrets stored in the
+database. The stop below cuts a restore or a move that
 runs longer than the stop timeout, so update when none is under way.
 
 Run this in the folder of `docker-compose.yml` and `.env`, with the new release in `NEW`. It pulls the image first
@@ -153,6 +154,6 @@ VERSION="$NEW" docker compose exec -T -u node server node -e 'fetch("http://127.
 `docker compose ps server` lists the server containers. When two run, check which one runs the release in `.env`
 (`docker inspect -f '{{.Config.Image}}' <container>`), that it is healthy and receives requests, then stop the other
 with `docker stop <container>`, which honours the stop grace period, and remove it with `docker rm <container>`. A
-container left unhealthy by a drain whose rollout was interrupted is removed the same way; when it is the only one,
-`docker restart <container>` brings it back: the server of a release after 0.21.0 clears the drain when its container
-starts, and the `tmpfs` on `/tmp` in `docker-compose.yml` clears it for every release.
+container left unhealthy by a drain whose rollout was interrupted is removed the same way. When it is the only one
+and runs a release after 0.21.0, or has a `tmpfs` on `/tmp` as in `docker-compose.yml`, `docker restart <container>`
+brings it back, because the drain is cleared when the container starts.

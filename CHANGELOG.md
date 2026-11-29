@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- **The worker image carries the deployment labels too.** `n8n-ops.compose-sha256` and `n8n-ops.rollout-from` are now on both images, with the same values, so a host that runs a worker in the same Compose project as the server can update both with a zero-downtime rollout, the server first. A job that the worker is running when it is replaced fails, as on any restart of the worker. A worker of an earlier release has no labels, so the first update of such a host to this release is made with the update with downtime in [docs/deploy.md](docs/deploy.md).
+- **The worker image carries the deployment labels too.** `n8n-ops.compose-sha256` and `n8n-ops.rollout-from` are now on both images, with the same values, so a host that runs a worker in the same Compose project as the server can update both with a zero-downtime rollout, the server first. A job that the worker is running when it is replaced fails, as on any restart of the worker. A worker of an earlier release has no labels, so the first update of such a host to this release is made with the update with downtime in [docs/deploy.md](docs/deploy.md), for the server and then the worker.
 
 ## [0.21.1] - 2026-11-29
 

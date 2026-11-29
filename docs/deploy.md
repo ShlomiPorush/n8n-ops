@@ -102,8 +102,8 @@ Accepted behaviours while both servers run:
   differs or Telegram reports a failed delivery; a changed secret therefore shows at the next button press, which
   fails once.
 - Two saves of the same Settings page at the same moment: the later one replaces the whole page, as before.
-- A job that a worker is running when a rollout replaces the worker fails, as on any restart of the worker; for a
-  backup, the failed backup alert follows.
+- A job that a worker is running when a rollout replaces the worker fails, as on any restart of the worker; a backup
+  whose archive had not reached the server yet fails with the usual alert.
 
 ## What the installation needs
 
@@ -145,8 +145,16 @@ VERSION="$NEW" docker compose pull server &&
   VERSION="$NEW" docker compose up -d --no-deps --wait --wait-timeout 300 server
 ```
 
-This replaces only the server. When the release notes change the image of `postgres`, update that service in its own
-step first, with `docker compose up -d --wait postgres` so that it is healthy before the server starts.
+This replaces only the server. When the same `docker-compose.yml` also runs a worker, replace it next, so that both
+run the new release:
+
+```bash
+VERSION="$NEW" docker compose pull worker &&
+  VERSION="$NEW" docker compose up -d --no-deps --wait --wait-timeout 300 worker
+```
+
+When the release notes change the image of `postgres`, update that service in its own step first, with
+`docker compose up -d --wait postgres` so that it is healthy before the server starts.
 
 Check the version the server reports:
 

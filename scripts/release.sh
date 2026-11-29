@@ -245,7 +245,7 @@ publish_images() {
   local revision src pair app name ref state compose_sha from rollout labels label
   revision="$(git_ rev-parse "$TAG^{commit}")"
   src="$(mktemp -d)"
-  # shellcheck disable=SC2064 # expand now: the path is fixed
+  # shellcheck disable=SC2064
   trap "rm -rf '$src'" EXIT
   git_ archive "$TAG" | tar -x -C "$src"
   compose_sha="$(sha256sum "$src/docker-compose.yml" | cut -d ' ' -f 1)" || die "$TAG has no docker-compose.yml to hash"

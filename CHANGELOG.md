@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **`docker-compose.yml` changed: copy it to the host, and update to this release by hand.** The file is now meant to be used as it is, with a `.env` filled in from `.env.example`. The server's health check now comes from its image only, the server gets 10 minutes to finish its work when it stops (`stop_grace_period: 10m`), and the variables have no built-in error messages any more. Keep your `.env`. If you changed your copy of `docker-compose.yml`, for example to keep the data in other host folders, carry those changes into the new file before it replaces yours: a server that finds no app key in its data folder makes a new one and can no longer read the secrets stored in the database. Then update with the update with downtime in [docs/deploy.md](docs/deploy.md), because the file changed.
+- **A restarted server serves again after a drain.** The server clears the drain when its container starts, also without the `tmpfs` on `/tmp` of the shipped `docker-compose.yml`, so a container left unhealthy by an interrupted update comes back with `docker restart`.
+- **`update.sh` stops with a clear message when `VERSION` in `.env` is empty or not a release**, before it pulls anything.
+
 ## [0.21.0] - 2026-11-27
 
 ### Changed

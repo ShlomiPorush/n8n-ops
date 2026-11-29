@@ -38,7 +38,8 @@ to run beside another server has that entry, because the releases before it are 
 once, and every later release keeps its version until a release needs downtime again. A tool that reads the label
 refuses to run a new server beside a release older than it.
 
-The worker image carries none of these labels.
+The worker image carries none of these labels. The verification that every release passes fails when the server
+image loses its `docker-rollout.pre-stop-hook` label or its health check.
 
 Check the labels of a release:
 
@@ -64,10 +65,11 @@ seconds to a few minutes. The server is built for that:
 - **A stop that finishes its work.** On SIGTERM the server takes no new requests or scheduled work, ends the
   live-update streams (the pages reconnect to the other server), and exits once the requests it accepted and the
   work it started have finished: backup dumps, uploads and copies, restores, moves, compactions. Docker kills it when
-  its stop timeout runs out, which is 10 seconds unless `stop_grace_period` sets more. Give the server a
-  `stop_grace_period` longer than its longest backup upload, restore, move or compaction. Work cut by the timeout
-  recovers as after any restart: a copy is written again by the next leader, a backup run whose archive never
-  arrived fails after its wait, and a cut restore is marked unknown.
+  its stop timeout runs out: `docker-compose.yml` sets `stop_grace_period: 10m`, meant for a move and a restore, which
+  cannot recover when they are cut and have no time limit of their own. While a server stops it keeps the lead, so the
+  scheduled work waits until it exits; a longer period would make that wait longer. Work cut by the timeout recovers
+  as after any restart: a copy is written again by the next leader, a backup run whose archive never arrived fails
+  after its wait, and a cut restore is marked unknown.
 - **Web assets of both releases.** Each server copies its web assets into `data/web-assets` when it starts and
   serves the other release's assets from there, so a page loaded from either release works through either server.
 - **Migrations beside the old release.** The new server migrates the database when it starts while the old one still
@@ -100,17 +102,12 @@ Accepted behaviours while both servers run:
 
 ## What the installation needs
 
-These rules hold for the `docker-compose.yml` and `.env` on the host. The tracked `docker-compose.yml` follows them,
-except that it sets no `stop_grace_period`; add one to the installation's own file.
+Copy `docker-compose.yml` and `.env.example` of the release into one folder, name the copy of `.env.example` `.env`,
+and fill in `.env`. `docker-compose.yml` is used as it is: it is written for Traefik with its Docker provider, on the
+external `traefik` network. With another reverse proxy, adapt its Traefik labels and network.
 
-- `name: n8n-ops` at the top of `docker-compose.yml`, so the Compose project name is `n8n-ops`.
-- The `server` service uses `image: ghcr.io/shlomiporush/n8n-ops:${VERSION}`.
-- `.env` has exactly one `VERSION=X.Y.Z` line.
-- The `server` service has no `container_name`, no published port, no `network_mode: host`, no `build` and one
-  replica. Requests reach it through Traefik's Docker provider.
-- The `server` service keeps the health check of the image (`node dist/healthcheck.js`, every 10 seconds, 3
-  retries), or defines the same one.
-- A restart policy such as `restart: unless-stopped`, and a `stop_grace_period` as described above.
+`.env` has exactly one `VERSION=X.Y.Z` line, the release to run. The health check of the server comes from its
+image, and the drain needs nothing from the Compose file.
 
 `scripts/update.sh` rolls a release out with docker rollout only when exactly one healthy server of a release runs,
 the new image's `n8n-ops.rollout-from` allows the running release, and the new release is not older than it; a worker
@@ -122,7 +119,12 @@ a downgrade, which only restoring the n8n-ops database backup into the earlier r
 Use it for a newer release that cannot run beside the running one, for a server that is stopped or missing, and for
 the other states the rollout refuses, never to go back to an earlier release. Before an update, make sure that the n8n-ops database backup (Backups → n8n-ops database)
 is recent: a release cannot go back to an earlier one after its migrations ran. When the release notes of a release
-since the running one change `docker-compose.yml`, apply those changes to the installation's own file first.
+since the running one say that `docker-compose.yml` changed, download the new release's file beside the
+installation's, carry over into it what the installation changed in its own copy, such as other host folders for
+`./data`, `./postgres-data` or `./backups`, and only then put it in place of the old one. Keep `.env`. A server that
+finds no app key in its data folder makes a new one, and it can then no longer read the secrets stored in the
+database. The stop below cuts a restore or a move that
+runs longer than the stop timeout, so update when none is under way.
 
 Run this in the folder of `docker-compose.yml` and `.env`, with the new release in `NEW`. It pulls the image first
 and changes nothing when the pull fails. It then sets `VERSION` in `.env` (in the file a symbolic link points to, if
@@ -152,4 +154,6 @@ VERSION="$NEW" docker compose exec -T -u node server node -e 'fetch("http://127.
 `docker compose ps server` lists the server containers. When two run, check which one runs the release in `.env`
 (`docker inspect -f '{{.Config.Image}}' <container>`), that it is healthy and receives requests, then stop the other
 with `docker stop <container>`, which honours the stop grace period, and remove it with `docker rm <container>`. A
-container left unhealthy by a drain whose rollout was interrupted is removed the same way.
+container left unhealthy by a drain whose rollout was interrupted is removed the same way. When it is the only one
+and runs a release after 0.21.0, or has a `tmpfs` on `/tmp` as in `docker-compose.yml`, `docker restart <container>`
+brings it back, because the drain is cleared when the container starts.

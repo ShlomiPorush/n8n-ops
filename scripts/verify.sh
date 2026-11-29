@@ -555,9 +555,24 @@ run_e2e() {
   }
 }
 
+check_server_image() {
+  local image="$1" hook health
+  hook="$(docker image inspect -f '{{index .Config.Labels "docker-rollout.pre-stop-hook"}}' "$image")" ||
+    die "cannot inspect $image"
+  health="$(docker image inspect -f '{{with .Config.Healthcheck}}{{index .Test 0}}{{end}}' "$image")" ||
+    die "cannot inspect $image"
+  [ "$hook" = "node /app/dist/drain.js" ] ||
+    die "$image must have the label docker-rollout.pre-stop-hook=\"node /app/dist/drain.js\" (it has '$hook')"
+  case "$health" in
+    CMD | CMD-SHELL) ;;
+    *) die "$image must have a HEALTHCHECK of its own (docker/server.Dockerfile)" ;;
+  esac
+}
+
 run_integration() {
   info "Integration: images and stack"
   build_images verify
+  check_server_image n8n-ops-server:verify
   export TELEGRAM_API_URL="http://localhost:8099"
   STACK_USED=1
   local design

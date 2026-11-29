@@ -193,6 +193,9 @@ if ((${#services[@]} == 0)); then
 fi
 
 expected="${version:-${image_of[${services[0]}]##*:}}"
+if ! is_release "$expected"; then
+  stop "${services[0]} runs ${image_of[${services[0]}]}, not a release. Set VERSION in .env to one, such as 0.10.0, and run this again."
+fi
 for service in "${services[@]}"; do
   if [[ ${image_of[$service]##*:} != "$expected" ]]; then
     stop "$service runs ${image_of[$service]}, not version $expected. Write its image as ...:\${VERSION} in docker-compose.yml and run this again."

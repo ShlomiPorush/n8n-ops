@@ -198,6 +198,16 @@ update
 check "without a version it rolls to the VERSION in .env" [ $? -eq 0 ]
 check "  with --wait-after-healthy 3" called "docker rollout --timeout 180 --wait-after-healthy 3 server"
 
+standard 0.20.0 0.21.0 0.20.0
+printf 'DOMAIN=ops.example.com\nVERSION=\nTZ=UTC\n' >"$STATE/deploy/.env"
+cp "$STATE/deploy/.env" "$STATE/env.before"
+update
+check "an empty VERSION in .env: the run stops" [ $? -ne 0 ]
+check "  and says to set VERSION to a release" said "Set VERSION in .env to one, such as 0.10.0"
+check "  before pulling anything" not_called "docker compose pull server worker"
+check "  and leaves .env as it was" env_kept
+check "  and rolls and starts nothing" nothing_rolled
+
 standard 0.10.0 0.11.0 0.9.0
 update 0.11.0
 check "versions compare by number: 0.11.0 may run beside 0.10.0 from 0.9.0" [ $? -eq 0 ]

@@ -555,24 +555,30 @@ run_e2e() {
   }
 }
 
-check_server_image() {
-  local image="$1" hook health
-  hook="$(docker image inspect -f '{{index .Config.Labels "docker-rollout.pre-stop-hook"}}' "$image")" ||
-    die "cannot inspect $image"
-  health="$(docker image inspect -f '{{with .Config.Healthcheck}}{{index .Test 0}}{{end}}' "$image")" ||
-    die "cannot inspect $image"
-  [ "$hook" = "node /app/dist/drain.js" ] ||
-    die "$image must have the label docker-rollout.pre-stop-hook=\"node /app/dist/drain.js\" (it has '$hook')"
+check_image_health() {
+  local app="$1" health
+  health="$(docker image inspect -f '{{with .Config.Healthcheck}}{{index .Test 0}}{{end}}' "n8n-ops-$app:verify")" ||
+    die "cannot inspect n8n-ops-$app:verify"
   case "$health" in
     CMD | CMD-SHELL) ;;
-    *) die "$image must have a HEALTHCHECK of its own (docker/server.Dockerfile)" ;;
+    *) die "n8n-ops-$app:verify must have a HEALTHCHECK of its own (docker/$app.Dockerfile)" ;;
   esac
+}
+
+check_drain_hook() {
+  local hook
+  hook="$(docker image inspect -f '{{index .Config.Labels "docker-rollout.pre-stop-hook"}}' n8n-ops-server:verify)" ||
+    die "cannot inspect n8n-ops-server:verify"
+  [ "$hook" = "node /app/dist/drain.js" ] ||
+    die "n8n-ops-server:verify must have the label docker-rollout.pre-stop-hook=\"node /app/dist/drain.js\" (it has '$hook')"
 }
 
 run_integration() {
   info "Integration: images and stack"
   build_images verify
-  check_server_image n8n-ops-server:verify
+  check_image_health server
+  check_image_health worker
+  check_drain_hook
   export TELEGRAM_API_URL="http://localhost:8099"
   STACK_USED=1
   local design

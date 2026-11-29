@@ -245,25 +245,22 @@ publish_images() {
   local revision src pair app name ref state compose_sha from rollout labels label
   revision="$(git_ rev-parse "$TAG^{commit}")"
   src="$(mktemp -d)"
-  # shellcheck disable=SC2064 # expand now: the path is fixed
+  # shellcheck disable=SC2064
   trap "rm -rf '$src'" EXIT
   git_ archive "$TAG" | tar -x -C "$src"
   compose_sha="$(sha256sum "$src/docker-compose.yml" | cut -d ' ' -f 1)" || die "$TAG has no docker-compose.yml to hash"
   from="$(git_ show "$TAG:CHANGELOG.md" | rollout_from "$VERSION")"
+  rollout=("n8n-ops.compose-sha256=$compose_sha" "n8n-ops.rollout-from=$from")
+  labels=()
+  for label in "${rollout[@]}"; do
+    labels+=(--label "$label")
+  done
   for pair in "${IMAGES[@]}"; do
     app="${pair%%:*}" name="${pair#*:}" ref="$REGISTRY/${pair#*:}:$VERSION"
-    rollout=()
-    if [ "$app" = server ]; then
-      rollout=("n8n-ops.compose-sha256=$compose_sha" "n8n-ops.rollout-from=$from")
-    fi
-    labels=()
-    for label in "${rollout[@]}"; do
-      labels+=(--label "$label")
-    done
     state="$(image_state "$ref" "$revision")"
     case "$state" in
       match)
-        if [ ${#rollout[@]} -gt 0 ] && ! image_carries "$ref" "${rollout[@]}"; then
+        if ! image_carries "$ref" "${rollout[@]}"; then
           die "$ref was built from $TAG but carries other rollout labels; it is left as it is"
         fi
         echo "    $ref is already published from $TAG"

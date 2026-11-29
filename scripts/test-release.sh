@@ -164,7 +164,6 @@ tag_rev() { git -C "$WORK/case/origin.git" rev-parse "$1^{commit}"; }
 has_release() { [ -f "$STATE/releases/$1" ]; }
 labels_of() { cat "$STATE/labels/ghcr.io_shlomiporush_$1" 2>/dev/null; }
 has_label() { grep -qF " $2 " <<<" $(labels_of "$1")"; }
-lacks_rollout_labels() { ! grep -q "n8n-ops\.\(compose-sha256\|rollout-from\)=" <<<"$(labels_of "$1")"; }
 tag_compose_sha() { git -C "$WORK/case/origin.git" show "$1:docker-compose.yml" | sha256sum | cut -d ' ' -f 1; }
 lacks_tag() { ! has_tag "$1"; }
 lacks_release() { ! has_release "$1"; }
@@ -193,7 +192,8 @@ check "the images take the version from VERSION, not from a build argument" \
 check "the server image carries the hash of the tag's docker-compose.yml" \
   has_label n8n-ops_0.1.0 "n8n-ops.compose-sha256=$(tag_compose_sha v0.1.0)"
 check "  and may run beside its own release only" has_label n8n-ops_0.1.0 "n8n-ops.rollout-from=0.1.0"
-check "the worker image carries neither label" lacks_rollout_labels n8n-ops-worker_0.1.0
+check "the worker image carries the same hash" has_label n8n-ops-worker_0.1.0 "n8n-ops.compose-sha256=$(tag_compose_sha v0.1.0)"
+check "  and the same rollout-from" has_label n8n-ops-worker_0.1.0 "n8n-ops.rollout-from=0.1.0"
 check "the CHANGELOG keeps an empty Unreleased above the dated section" \
   grep -qzP '## \[Unreleased\]\n\n## \[0\.1\.0\] - \d{4}-\d{2}-\d{2}\n' <(git -C "$WORK/case/origin.git" show main:CHANGELOG.md)
 check "the GitHub Release has the title and the section's notes" \
@@ -236,7 +236,7 @@ BUMP="major" release
 check "the next run finishes 0.1.0 and ignores the bump" complete 0.1.0
 check "  and says so" said "v0.1.0 was not finished"
 check "  without building the first image again" [ "$(grep -c "buildx build.*n8n-ops:0.1.0" "$STATE/calls")" = 1 ]
-check "  and the worker it builds carries neither label" lacks_rollout_labels n8n-ops-worker_0.1.0
+check "  and the worker it builds carries the release's rollout-from" has_label n8n-ops-worker_0.1.0 "n8n-ops.rollout-from=0.1.0"
 check "  and starts no other version" lacks_tag v1.0.0
 
 sandbox
@@ -392,6 +392,15 @@ check "  for either image" [ ! -e "$STATE/images/ghcr.io_shlomiporush_n8n-ops-wo
 check "  and builds nothing more" [ "$(builds)" = 2 ]
 check "  and creates no Release" lacks_release v0.1.0
 check "  and leaves the image as it is" has_label n8n-ops_0.1.0 "n8n-ops.rollout-from=0.0.1"
+
+sandbox
+MOCK_FAIL_BUILD=n8n-ops-worker release
+cp "$STATE/images/ghcr.io_shlomiporush_n8n-ops_0.1.0" "$STATE/images/ghcr.io_shlomiporush_n8n-ops-worker_0.1.0"
+: >"$STATE/labels/ghcr.io_shlomiporush_n8n-ops-worker_0.1.0"
+release
+check "a worker image from the tag without rollout labels stops the next run" [ $? -ne 0 ]
+check "  with a clear reason" said "n8n-ops-worker:0.1.0 was built from v0.1.0 but carries other rollout labels"
+check "  and :latest not moved" [ ! -e "$STATE/images/ghcr.io_shlomiporush_n8n-ops-worker_latest" ]
 
 # shellcheck source=scripts/release.sh
 source "$REPO/scripts/release.sh"

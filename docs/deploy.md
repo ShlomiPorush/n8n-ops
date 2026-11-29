@@ -24,22 +24,25 @@ Pin a deployment to `X.Y.Z` through `VERSION` in `.env`, not to `latest`.
 
 ## Labels for zero-downtime rollouts
 
-The server image carries labels that a zero-downtime rollout with docker rollout uses:
+Both images carry labels that a zero-downtime rollout with docker rollout uses, so a host that runs a worker in the
+same Compose project as the server can roll both, the server first:
 
-| Label | Value |
-|---|---|
-| `n8n-ops.compose-sha256` | The SHA-256 of `docker-compose.yml` in the release commit |
-| `n8n-ops.rollout-from` | The oldest running release this image may run beside |
-| `docker-rollout.pre-stop-hook` | `node /app/dist/drain.js`, which docker rollout runs in the old container before it stops it |
+| Label | Image | Value |
+|---|---|---|
+| `n8n-ops.compose-sha256` | both | The SHA-256 of `docker-compose.yml` in the release commit |
+| `n8n-ops.rollout-from` | both | The oldest running release this image may run beside |
+| `docker-rollout.pre-stop-hook` | server | `node /app/dist/drain.js`, which docker rollout runs in the old container before it stops it |
 
 `n8n-ops.rollout-from` is the newest release, up to the one being published, whose release notes have an entry that
 starts with **Needs downtime.**; when no release has one, it is the release itself. The first release that is safe
 to run beside another server has that entry, because the releases before it are not: it is updated with downtime
 once, and every later release keeps its version until a release needs downtime again. A tool that reads the label
-refuses to run a new server beside a release older than it.
+refuses to run a new server beside a release older than it. Both images of a release carry the same value: it also
+covers a new server beside a worker of the running release, which lasts until the worker is replaced too. A release
+whose server stops serving workers of an earlier release needs the **Needs downtime.** entry.
 
-The worker image carries none of these labels. The verification that every release passes fails when the server
-image loses its `docker-rollout.pre-stop-hook` label or its health check.
+The verification that every release passes fails when either image loses its health check, or the server image its
+`docker-rollout.pre-stop-hook` label.
 
 Check the labels of a release:
 
@@ -99,6 +102,8 @@ Accepted behaviours while both servers run:
   differs or Telegram reports a failed delivery; a changed secret therefore shows at the next button press, which
   fails once.
 - Two saves of the same Settings page at the same moment: the later one replaces the whole page, as before.
+- A job that a worker is running when a rollout replaces the worker fails, as on any restart of the worker; a backup
+  whose archive had not reached the server yet fails with the usual alert.
 
 ## What the installation needs
 
@@ -140,8 +145,16 @@ VERSION="$NEW" docker compose pull server &&
   VERSION="$NEW" docker compose up -d --no-deps --wait --wait-timeout 300 server
 ```
 
-This replaces only the server. When the release notes change the image of `postgres`, update that service in its own
-step first, with `docker compose up -d --wait postgres` so that it is healthy before the server starts.
+This replaces only the server. When the same `docker-compose.yml` also runs a worker, replace it next, so that both
+run the new release:
+
+```bash
+VERSION="$NEW" docker compose pull worker &&
+  VERSION="$NEW" docker compose up -d --no-deps --wait --wait-timeout 300 worker
+```
+
+When the release notes change the image of `postgres`, update that service in its own step first, with
+`docker compose up -d --wait postgres` so that it is healthy before the server starts.
 
 Check the version the server reports:
 

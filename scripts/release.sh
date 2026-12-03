@@ -242,15 +242,14 @@ create_tag() {
 }
 
 publish_images() {
-  local revision src pair app name ref state compose_sha from rollout labels label
+  local revision src pair app name ref state from rollout labels label
   revision="$(git_ rev-parse "$TAG^{commit}")"
   src="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf '$src'" EXIT
   git_ archive "$TAG" | tar -x -C "$src"
-  compose_sha="$(sha256sum "$src/docker-compose.yml" | cut -d ' ' -f 1)" || die "$TAG has no docker-compose.yml to hash"
   from="$(git_ show "$TAG:CHANGELOG.md" | rollout_from "$VERSION")"
-  rollout=("n8n-ops.compose-sha256=$compose_sha" "n8n-ops.rollout-from=$from")
+  rollout=("n8n-ops.rollout-from=$from")
   labels=()
   for label in "${rollout[@]}"; do
     labels+=(--label "$label")

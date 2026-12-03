@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Images no longer carry the `n8n-ops.compose-sha256` label.** `n8n-ops.rollout-from` is unchanged.
+
 ## [0.21.2] - 2026-11-29
 
 ### Added

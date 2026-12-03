@@ -29,7 +29,6 @@ same Compose project as the server can roll both, the server first:
 
 | Label | Image | Value |
 |---|---|---|
-| `n8n-ops.compose-sha256` | both | The SHA-256 of `docker-compose.yml` in the release commit |
 | `n8n-ops.rollout-from` | both | The oldest running release this image may run beside |
 | `docker-rollout.pre-stop-hook` | server | `node /app/dist/drain.js`, which docker rollout runs in the old container before it stops it |
 
@@ -44,11 +43,11 @@ whose server stops serving workers of an earlier release needs the **Needs downt
 The verification that every release passes fails when either image loses its health check, or the server image its
 `docker-rollout.pre-stop-hook` label.
 
-Check the labels of a release:
+Check the `n8n-ops.rollout-from` label of a release:
 
 ```bash
 docker image inspect ghcr.io/shlomiporush/n8n-ops:X.Y.Z \
-  --format '{{index .Config.Labels "n8n-ops.compose-sha256"}} {{index .Config.Labels "n8n-ops.rollout-from"}}'
+  --format '{{index .Config.Labels "n8n-ops.rollout-from"}}'
 ```
 
 ## What happens while two servers run

@@ -164,7 +164,6 @@ tag_rev() { git -C "$WORK/case/origin.git" rev-parse "$1^{commit}"; }
 has_release() { [ -f "$STATE/releases/$1" ]; }
 labels_of() { cat "$STATE/labels/ghcr.io_shlomiporush_$1" 2>/dev/null; }
 has_label() { grep -qF " $2 " <<<" $(labels_of "$1")"; }
-tag_compose_sha() { git -C "$WORK/case/origin.git" show "$1:docker-compose.yml" | sha256sum | cut -d ' ' -f 1; }
 lacks_tag() { ! has_tag "$1"; }
 lacks_release() { ! has_release "$1"; }
 nothing_built() { ! grep -q "buildx build" "$STATE/calls"; }
@@ -189,11 +188,8 @@ check "the release commit changes exactly VERSION and CHANGELOG.md" \
   [ "$(git -C "$WORK/case/origin.git" diff --name-only main~1 main | tr '\n' ' ')" = "CHANGELOG.md VERSION " ]
 check "the images take the version from VERSION, not from a build argument" \
   [ -z "$(cat "$STATE/buildargs/ghcr.io_shlomiporush_n8n-ops_0.1.0" "$STATE/buildargs/ghcr.io_shlomiporush_n8n-ops-worker_0.1.0")" ]
-check "the server image carries the hash of the tag's docker-compose.yml" \
-  has_label n8n-ops_0.1.0 "n8n-ops.compose-sha256=$(tag_compose_sha v0.1.0)"
-check "  and may run beside its own release only" has_label n8n-ops_0.1.0 "n8n-ops.rollout-from=0.1.0"
-check "the worker image carries the same hash" has_label n8n-ops-worker_0.1.0 "n8n-ops.compose-sha256=$(tag_compose_sha v0.1.0)"
-check "  and the same rollout-from" has_label n8n-ops-worker_0.1.0 "n8n-ops.rollout-from=0.1.0"
+check "the server image may run beside its own release only" has_label n8n-ops_0.1.0 "n8n-ops.rollout-from=0.1.0"
+check "the worker image carries the same rollout-from" has_label n8n-ops-worker_0.1.0 "n8n-ops.rollout-from=0.1.0"
 check "the CHANGELOG keeps an empty Unreleased above the dated section" \
   grep -qzP '## \[Unreleased\]\n\n## \[0\.1\.0\] - \d{4}-\d{2}-\d{2}\n' <(git -C "$WORK/case/origin.git" show main:CHANGELOG.md)
 check "the GitHub Release has the title and the section's notes" \

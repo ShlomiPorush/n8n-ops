@@ -10,30 +10,30 @@
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1172.0",
-    "@better-auth/passkey": "1.7.26",
-    "@hono/node-server": "2.1.9",
+    "@aws-sdk/client-s3": "3.1185.0",
+    "@better-auth/passkey": "1.7.29",
+    "@hono/node-server": "2.1.11",
     "@hono/zod-validator": "0.9.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@n8n-ops/shared": "workspace:*",
     "age-encryption": "0.3.1",
-    "better-auth": "1.7.26",
+    "better-auth": "1.7.29",
     "drizzle-orm": "0.45.4",
-    "hono": "4.13.19",
-    "nodemailer": "10.6.0",
-    "oidc-provider": "9.15.0",
-    "postgres": "4.1.1",
+    "hono": "4.13.23",
+    "nodemailer": "10.6.3",
+    "oidc-provider": "9.16.0",
+    "postgres": "4.2.0",
     "ssh2": "1.17.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "@types/nodemailer": "8.0.2",
-    "@types/oidc-provider": "9.13.1",
+    "@types/oidc-provider": "9.16.0",
     "@types/ssh2": "1.15.6",
     "drizzle-kit": "0.31.11",
     "esbuild": "0.28.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   }
 }

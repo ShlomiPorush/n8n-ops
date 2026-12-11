@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
+import type { Icon } from "@modelcontextprotocol/sdk/types.js"
 import { type AccessChannel, accessChannels } from "@n8n-ops/shared"
 import { eq } from "drizzle-orm"
 import { type Context, Hono, type MiddlewareHandler } from "hono"
@@ -458,13 +461,43 @@ export type ToolGuard = (
   run: () => Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }>,
 ) => Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }>
 
+const ICON_FILES = [
+  { file: "icon-128.png", mimeType: "image/png", sizes: ["128x128"] },
+  { file: "favicon.svg", mimeType: "image/svg+xml", sizes: ["any"] },
+]
+
+export function serverIcons(webDir: string | undefined): Icon[] {
+  if (!webDir) return []
+  try {
+    return ICON_FILES.map(({ file, mimeType, sizes }) => ({
+      src: `data:${mimeType};base64,${readFileSync(join(webDir, file)).toString("base64")}`,
+      mimeType,
+      sizes,
+    }))
+  } catch {
+    return []
+  }
+}
+
 export function buildMcpServer(
   ctx: Ctx,
   guard: ToolGuard,
-  access?: { tokenId: string; publicUrl: string },
-  getAccess?: () => Promise<unknown>,
+  {
+    access,
+    getAccess,
+    icons = [],
+    websiteUrl,
+  }: {
+    access?: { tokenId: string; publicUrl: string }
+    getAccess?: () => Promise<unknown>
+    icons?: Icon[]
+    websiteUrl?: string
+  } = {},
 ) {
-  const server = new McpServer({ name: "n8n-ops", version: ctx.version }, { instructions: MCP_INSTRUCTIONS })
+  const server = new McpServer(
+    { name: "n8n-ops", version: ctx.version, ...(icons.length ? { icons } : {}), websiteUrl },
+    { instructions: MCP_INSTRUCTIONS },
+  )
   // biome-ignore lint/suspicious/noExplicitAny: tool arguments are typed by each tool's zod schema
   type Args = Record<string, any>
   const tool = (name: string, description: string, inputSchema: z.ZodRawShape, run: (args: Args) => Promise<unknown>) =>
@@ -649,7 +682,8 @@ export function buildMcpServer(
   return server
 }
 
-export function mcpRoutes(ctx: Ctx) {
+export function mcpRoutes(ctx: Ctx, webDir?: string) {
+  const icons = serverIcons(webDir)
   const app = new Hono<Env>()
   app.use("*", async (c, next) => {
     const origin = c.req.header("origin")
@@ -704,8 +738,13 @@ export function mcpRoutes(ctx: Ctx) {
       await record(tool, kind, args, done.value.isError ? "error" : "ok")
       return done.value
     }
-    const access = who.canRequestAccess ? { tokenId: who.id, publicUrl: await publicBase(ctx, c.req.url) } : undefined
-    const server = buildMcpServer(ctx, guard, access, () => accessAnswer(ctx, who, undefined))
+    const publicUrl = await publicBase(ctx, c.req.url)
+    const server = buildMcpServer(ctx, guard, {
+      access: who.canRequestAccess ? { tokenId: who.id, publicUrl } : undefined,
+      getAccess: () => accessAnswer(ctx, who, undefined),
+      icons,
+      websiteUrl: publicUrl,
+    })
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **MCP clients show the n8n-ops logo.** The MCP server now gives its logo, as a 128 px PNG and as an SVG, inline in its server information, with the installation's public URL as its website.
+
 ### Changed
 
 - **Images no longer carry the `n8n-ops.compose-sha256` label.** `n8n-ops.rollout-from` is unchanged.

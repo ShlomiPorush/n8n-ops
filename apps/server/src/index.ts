@@ -75,7 +75,7 @@ await ctx.agents.reconcile()
 await ctx.settings.loadDesign()
 const sharedAssetsDir = join(dirname(config.appKeyPath), "web-assets")
 if (config.webDir) await publishAssets(config.webDir, sharedAssetsDir)
-const { mounts, start } = features(ctx)
+const { mounts, start } = features(ctx, { webDir: config.webDir })
 const app = createApp(ctx, { webDir: config.webDir, sharedAssetsDir, mounts })
 const server = serve({ fetch: app.fetch, port: config.port }, ({ port }) => {
   log.info(`n8n-ops server ${config.version} listening`, { port })

@@ -26,7 +26,7 @@ import { startRecording } from "./services/worker-presence.ts"
 
 type Mount = { path: string; router: Hono<Env> }
 
-export function features(ctx: Ctx, extra: { mounts?: Mount[]; jobs?: Job[] } = {}) {
+export function features(ctx: Ctx, extra: { mounts?: Mount[]; jobs?: Job[]; webDir?: string } = {}) {
   const mounts: Mount[] = [
     { path: "/api/instances", router: instanceRoutes(ctx) },
     { path: "/api/instances", router: credentialExportRoutes(ctx) },
@@ -40,7 +40,7 @@ export function features(ctx: Ctx, extra: { mounts?: Mount[]; jobs?: Job[] } = {
     { path: "/api/workflows", router: workflowRoutes(ctx) },
     { path: "/api/events", router: eventRoutes(ctx) },
     { path: "/api/v1", router: restRoutes(ctx) },
-    { path: "/mcp", router: mcpRoutes(ctx) },
+    { path: "/mcp", router: mcpRoutes(ctx, extra.webDir) },
     { path: "/api/access", router: accessRoutes(ctx) },
     { path: "/n8n", router: n8nProxyRoutes(ctx) as unknown as Hono<Env> },
     ...(ctx.agents ? [{ path: "/", router: agentConnectRoutes(ctx, ctx.agents) }] : []),

@@ -1,11 +1,10 @@
 import { QueryObserver } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { api, queryClient } from "@/lib/api"
+import { ME } from "@/lib/me"
 import { afterGeneralSave, onPageShow, readAgain } from "./design-sync"
 
 vi.mock("@/lib/design", () => ({ applyDesign: vi.fn() }))
-
-const GENERAL = "/settings/general"
 
 let clock = Date.now()
 beforeEach(() => {
@@ -22,10 +21,10 @@ afterEach(() => {
 })
 
 describe("onPageShow", () => {
-  it("reads General again when the browser restores the page from its back/forward cache", () => {
+  it("reads the design again when the browser restores the page from its back/forward cache", () => {
     const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue()
     onPageShow({ persisted: true })
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: [GENERAL] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: [ME] })
   })
 
   it("does nothing on a normal load", () => {
@@ -36,8 +35,8 @@ describe("onPageShow", () => {
 })
 
 describe("the design in the cache", () => {
-  const read = () => queryClient.fetchQuery({ queryKey: [GENERAL], queryFn: () => api(GENERAL) })
-  const onScreen = () => new QueryObserver(queryClient, { queryKey: [GENERAL], queryFn: () => api(GENERAL) })
+  const read = () => queryClient.fetchQuery({ queryKey: [ME], queryFn: () => api(ME) })
+  const onScreen = () => new QueryObserver(queryClient, { queryKey: [ME], queryFn: () => api(ME) })
 
   it("keeps a saved design when a read from before the save answers late, and when the next read fails", async () => {
     let answer: (r: Response) => void = () => {}
@@ -45,20 +44,20 @@ describe("the design in the cache", () => {
       "fetch",
       vi.fn(() => new Promise<Response>((done) => (answer = done))),
     )
-    queryClient.setQueryData([GENERAL], { design: "regular", timezone: "UTC" })
+    queryClient.setQueryData([ME], { design: "regular", timezone: "UTC" })
     const late = read()
     readAgain()
     afterGeneralSave({ design: "compact" })
     answer(new Response(JSON.stringify({ design: "regular", timezone: "UTC" })))
     await late.catch(() => {})
-    expect(queryClient.getQueryData([GENERAL])).toEqual({ design: "compact", timezone: "UTC" })
+    expect(queryClient.getQueryData([ME])).toEqual({ design: "compact", timezone: "UTC" })
 
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("{}", { status: 503 })),
     )
     await read().catch(() => {})
-    expect(queryClient.getQueryData([GENERAL])).toEqual({ design: "compact", timezone: "UTC" })
+    expect(queryClient.getQueryData([ME])).toEqual({ design: "compact", timezone: "UTC" })
   })
 
   it("with nothing cached yet, a read that a save overtook reads again instead of answering old", async () => {
@@ -93,11 +92,11 @@ describe("the design in the cache", () => {
       "fetch",
       vi.fn(() => new Promise<Response>((done) => (answer = done))),
     )
-    queryClient.setQueryData([GENERAL], { design: "compact" })
+    queryClient.setQueryData([ME], { design: "compact" })
     const before = read().catch(() => {})
     readAgain()
     answer(new Response(JSON.stringify({ design: "regular" })))
     await before
-    expect(queryClient.getQueryData([GENERAL])).toEqual({ design: "compact" })
+    expect(queryClient.getQueryData([ME])).toEqual({ design: "compact" })
   })
 })

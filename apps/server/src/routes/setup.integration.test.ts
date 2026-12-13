@@ -63,6 +63,7 @@ async function install() {
 }
 
 const password = () => randomBytes(24).toString("hex")
+const refusals = ["busy", "already_set_up"]
 
 async function overlapping(
   { sql, setup }: Awaited<ReturnType<typeof install>>,
@@ -77,8 +78,8 @@ async function overlapping(
       const [row] = await sql<{ n: number }[]>`
         select count(*)::int as n from pg_stat_activity
         where datname = current_database() and wait_event_type = 'Lock' and query ilike 'insert into "auth_user"%'`
-      if (row?.n === bodies.length) break
-      if (Date.now() > deadline) throw new Error(`only ${row?.n} of ${bodies.length} setups reached the account`)
+      if (row?.n === 1) break
+      if (Date.now() > deadline) throw new Error("no setup reached the account")
       await new Promise((r) => setTimeout(r, 50))
     }
   })
@@ -98,7 +99,7 @@ describe("POST /api/setup/account", () => {
       Array.from({ length: 6 }, (_, i) => ({ username: `operator${i}`, password: password() })),
     )
     expect(results.filter((r) => r.status === 200)).toHaveLength(1)
-    expect(results.filter((r) => r.status === 409 && r.body.error === "already_set_up")).toHaveLength(5)
+    expect(results.filter((r) => r.status === 409 && refusals.includes(r.body.error ?? ""))).toHaveLength(5)
     expect(await installation.accounts()).toEqual({ users: 1, created: 1 })
   })
 
@@ -110,7 +111,7 @@ describe("POST /api/setup/account", () => {
       Array.from({ length: 6 }, () => body),
     )
     expect(results.filter((r) => r.status === 200)).toHaveLength(1)
-    expect(results.filter((r) => r.status === 409 && r.body.error === "already_set_up")).toHaveLength(5)
+    expect(results.filter((r) => r.status === 409 && refusals.includes(r.body.error ?? ""))).toHaveLength(5)
     expect(await installation.accounts()).toEqual({ users: 1, created: 1 })
   })
 

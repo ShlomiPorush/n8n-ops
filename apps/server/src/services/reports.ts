@@ -220,11 +220,12 @@ export async function buildReport(
   })
 }
 
-export async function sendEmail(ctx: Ctx, report: Report, draft: Record<string, unknown> = {}) {
+export async function sendEmail(ctx: Ctx, report: Report, draft: Record<string, unknown> = {}, to?: string[]) {
   const { smtpAllowUnencrypted: _, ...screen } = draft
   const typed = ctx.settings.fromEnv().smtpAllowUnencrypted === undefined ? draft : screen
-  const account = emailAccount(await ctx.settings.get("email"), typed, (enc) => ctx.secrets.decrypt(enc))
-  const { from, recipients, ...server } = account
+  const account = emailAccount(await ctx.settings.get("email"), typed, (enc) => ctx.secrets.decrypt(enc), !to)
+  const { from, recipients: configured, ...server } = account
+  const recipients = to ?? configured
   const transport = nodemailer.createTransport(server)
   try {
     await transport.sendMail(mailOptions(report, from, recipients))

@@ -12,6 +12,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { queryClient } from "@/lib/api"
 import { pinDesign } from "@/lib/design"
 import { LoginPage } from "@/pages/auth/login"
+import { ResetPasswordPage } from "@/pages/auth/reset-password"
 import { SetupPage } from "@/pages/auth/setup"
 import { ConnectApprovePage } from "@/pages/connect"
 
@@ -20,6 +21,7 @@ if (import.meta.env.DEV) pinDesign(new URLSearchParams(window.location.search).g
 const router = createBrowserRouter([
   { path: "/login", element: <LoginPage /> },
   { path: "/setup", element: <SetupPage /> },
+  { path: "/reset-password", element: <ResetPasswordPage /> },
   {
     element: <RequireAuth />,
     children: [

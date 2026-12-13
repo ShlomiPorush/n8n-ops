@@ -652,7 +652,7 @@ describe("the single account (0033)", () => {
       try {
         await migrate(db, { migrationsFolder: migrationsUpTo("0032_agent_access_standard") })
         for (const name of existing) await addAccount(sql, name)
-        await migrate(db, { migrationsFolder: migrationsUpTo(null) })
+        await migrate(db, { migrationsFolder: migrationsUpTo("0033_single_account") })
         expect(await singleIndex(sql)).toBe(true)
         if (!existing.length) await addAccount(sql, "operator")
         const [kept] = await sql<{ username: string }[]>`select username from auth_user`
@@ -701,6 +701,7 @@ describe("the bounded access call history (0035)", () => {
       .join("")}…`
 
   async function seedCalls(sql: postgres.Sql) {
+    await sql`insert into auth_user (id, name, email) values ('owner', 'owner', 'owner@n8n-ops.local')`
     const [token] = await sql`insert into api_tokens (name, kind, prefix, token_hash)
       values ('old-bot', 'rest', 'nops_x', 'old-calls') returning id`
     const [instance] = await sql`insert into instances (name, base_url, api_key_enc)

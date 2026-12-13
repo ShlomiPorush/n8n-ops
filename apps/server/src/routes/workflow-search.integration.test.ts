@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { apiTokens, instances, workflows } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { restRoutes } from "./agent.ts"
@@ -56,9 +57,13 @@ beforeAll(async () => {
     },
   ])
   token = `n8nops_rest_${randomBytes(16).toString("hex")}`
-  await database.db
-    .insert(apiTokens)
-    .values({ name: "search test", kind: "rest", prefix: token.slice(0, 12), tokenHash: sha256(token) })
+  await database.db.insert(apiTokens).values({
+    userId: await tokenOwner(database.db),
+    name: "search test",
+    kind: "rest",
+    prefix: token.slice(0, 12),
+    tokenHash: sha256(token),
+  })
 })
 
 afterAll(async () => {

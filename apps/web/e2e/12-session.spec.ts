@@ -119,7 +119,7 @@ test("a longer limit signs out the other sessions, which go to sign-in and say w
     const longest = page.getByLabel("Longest session (hours)")
     await longest.fill("24")
     await save()
-    await expect(page.getByText("Settings saved. Your other sessions were signed out.")).toBeVisible()
+    await expect(page.getByText("Settings saved. Every other session was signed out.")).toBeVisible()
 
     await other.goto("/workers")
     await expect(other).toHaveURL(/\/login\?ended=signed_out&next=%2Fworkers$/)

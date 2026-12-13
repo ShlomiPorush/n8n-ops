@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessRequestInstances, accessRequests, apiTokens, instances, workflows } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createSecrets } from "../lib/crypto.ts"
 import { getAccess, requestAccess, workflowNamesOf } from "./access.ts"
 import type { Instance } from "./instances.ts"
@@ -51,7 +52,14 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   const [token] = await database.db
     .insert(apiTokens)
-    .values({ name: "names-bot", kind: "rest", prefix: "nops_n", tokenHash: "names-1", canRequestAccess: true })
+    .values({
+      userId: await tokenOwner(database.db),
+      name: "names-bot",
+      kind: "rest",
+      prefix: "nops_n",
+      tokenHash: "names-1",
+      canRequestAccess: true,
+    })
     .returning()
   if (!token) throw new Error("no token")
   tokenId = token.id

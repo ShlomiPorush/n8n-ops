@@ -103,6 +103,7 @@ import { api, describeError, queryClient, useApi, useApiMutation } from "@/lib/a
 import { type CollectionView, collectionView } from "@/lib/collection"
 import { useEdits } from "@/lib/edits"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { healthCounts, n, plural } from "@/lib/numbers"
 import { useNavigateFromOverlay } from "@/lib/overlay-history"
 import { problemPath } from "@/lib/problems"
@@ -253,6 +254,7 @@ export const behind = (version: string | null, latest: string | null) => {
 export function InstancesPage() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const { admin } = useRights()
   const data = useApi<{ latestVersion: string | null; instances: InstanceRow[] }>("/instances", {
     refetchInterval: 15_000,
   })
@@ -296,9 +298,11 @@ export function InstancesPage() {
             : "Every n8n instance n8n-ops watches, and what its API key allows."
         }
         actions={
-          <Button variant="primary" onClick={() => navigate("/instances/new")}>
-            <Plus /> Add instance
-          </Button>
+          admin && (
+            <Button variant="primary" onClick={() => navigate("/instances/new")}>
+              <Plus /> Add instance
+            </Button>
+          )
         }
       />
       {view === "failed" ? (
@@ -312,7 +316,9 @@ export function InstancesPage() {
       ) : rows.length === 0 ? (
         <Panel>
           <Empty title="No instances yet.">
-            Add an n8n instance: choose what it is for, and its setup checks each step.
+            {admin
+              ? "Add an n8n instance: choose what it is for, and its setup checks each step."
+              : "An admin adds the n8n instances."}
           </Empty>
         </Panel>
       ) : (
@@ -495,6 +501,7 @@ type Refreshed = { poll: { error?: string } | null; map: { error?: string } | nu
 
 function InstanceDetail({ id }: { id: string }) {
   const navigate = useNavigate()
+  const { admin, act } = useRights()
   const w = useTimeFormat()
   const [tab, show] = usePaneTab("overview")
   const detail = useApi<InstanceDetailData>(`/instances/${id}`, { refetchInterval: 15_000 })
@@ -591,7 +598,16 @@ function InstanceDetail({ id }: { id: string }) {
     },
     { value: "backups", icon: ArchiveIcon, label: "Backups", mark: unsaved.backups && <UnsavedMark /> },
     { value: "access", icon: KeyRoundIcon, label: "Access", mark: unsaved.access && <UnsavedMark /> },
-    { value: "settings", icon: SlidersHorizontalIcon, label: "Settings", mark: unsaved.settings && <UnsavedMark /> },
+    ...(admin
+      ? [
+          {
+            value: "settings",
+            icon: SlidersHorizontalIcon,
+            label: "Settings",
+            mark: unsaved.settings && <UnsavedMark />,
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -621,39 +637,45 @@ function InstanceDetail({ id }: { id: string }) {
               <ExternalLink /> Open n8n
             </a>
           </Button>
-          <BusyButton
-            size="sm"
-            icon={RefreshCw}
-            busyLabel="Checking…"
-            labelClassName="@max-[34rem]/pane:sr-only"
-            run={checkNow}
-          >
-            Check now
-          </BusyButton>
-          <Button size="sm" onClick={edit}>
-            <Pencil />
-            <span className="@max-[34rem]/pane:sr-only">Edit</span>
-          </Button>
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button size="sm" aria-label="More actions">
-                <Ellipsis />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              {canExport && (
-                <>
-                  <DropdownMenuItem onSelect={() => void exportCredentials(i.id, i.name, setExportFix)}>
-                    <Download /> Export credentials
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem variant="destructive" onSelect={() => void askRemove()}>
-                <Trash2 /> Remove instance
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {act && (
+            <BusyButton
+              size="sm"
+              icon={RefreshCw}
+              busyLabel="Checking…"
+              labelClassName="@max-[34rem]/pane:sr-only"
+              run={checkNow}
+            >
+              Check now
+            </BusyButton>
+          )}
+          {admin && (
+            <Button size="sm" onClick={edit}>
+              <Pencil />
+              <span className="@max-[34rem]/pane:sr-only">Edit</span>
+            </Button>
+          )}
+          {admin && (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" aria-label="More actions">
+                  <Ellipsis />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                {canExport && (
+                  <>
+                    <DropdownMenuItem onSelect={() => void exportCredentials(i.id, i.name, setExportFix)}>
+                      <Download /> Export credentials
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                <DropdownMenuItem variant="destructive" onSelect={() => void askRemove()}>
+                  <Trash2 /> Remove instance
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       </div>
 
@@ -677,7 +699,7 @@ function InstanceDetail({ id }: { id: string }) {
             <Kpi label="Executions, 30 days" icon={ActivityIcon} value={i.workflowCounts.runs30d} />
             <LastBackupKpi id={i.id} run={i.lastBackup} chosen={i.chosen.includes("backup")} />
           </Kpis>
-          <CapabilitiesPanel instance={i} />
+          <CapabilitiesPanel instance={i} admin={admin} />
           <Panel>
             <InstanceProblems
               key={i.id}
@@ -825,7 +847,7 @@ function InstanceDetail({ id }: { id: string }) {
                 Checked over the network because {hd.fallback}.
               </div>
             )}
-            {i.proxyFix && (
+            {admin && i.proxyFix && (
               <div className="border-t border-line p-pad-x" data-testid="proxy-fix">
                 <ProxyFixBlock fix={i.proxyFix} refresh={[`/instances/${i.id}`]} />
               </div>
@@ -836,7 +858,7 @@ function InstanceDetail({ id }: { id: string }) {
                   <AlertTitle>{workersNote.title}</AlertTitle>
                   <AlertDescription>
                     <p>{workersNote.text}</p>
-                    {workersNote.edit && (
+                    {admin && workersNote.edit && (
                       <Button size="sm" className="mt-3" onClick={edit}>
                         <Pencil /> Edit instance
                       </Button>
@@ -851,13 +873,15 @@ function InstanceDetail({ id }: { id: string }) {
 
         <PaneTabPanel value="backups">
           <LastBackupPanel id={i.id} run={i.lastBackup} chosen={i.chosen.includes("backup")} />
-          <InstanceBackupCard
-            key={`backup-destinations-${i.id}`}
-            instanceId={i.id}
-            mode={i.backupDestinations}
-            destinationIds={i.backupDestinationIds}
-            readAt={detail.dataUpdatedAt}
-          />
+          {admin && (
+            <InstanceBackupCard
+              key={`backup-destinations-${i.id}`}
+              instanceId={i.id}
+              mode={i.backupDestinations}
+              destinationIds={i.backupDestinationIds}
+              readAt={detail.dataUpdatedAt}
+            />
+          )}
         </PaneTabPanel>
 
         <PaneTabPanel value="access">
@@ -893,28 +917,34 @@ function InstanceDetail({ id }: { id: string }) {
               ))}
             </div>
           </Panel>
-          <AgentAccessCard
-            key={`access-${i.id}`}
-            id={i.id}
-            name={i.name}
-            unsupported={i.unsupportedVersion}
-            keyScopes={i.effectiveScopes}
-            agentAccess={i.agentAccess}
-            readAt={detail.dataUpdatedAt}
-          />
+          {admin && (
+            <AgentAccessCard
+              key={`access-${i.id}`}
+              id={i.id}
+              name={i.name}
+              unsupported={i.unsupportedVersion}
+              keyScopes={i.effectiveScopes}
+              agentAccess={i.agentAccess}
+              readAt={detail.dataUpdatedAt}
+            />
+          )}
         </PaneTabPanel>
 
-        <PaneTabPanel value="settings">
-          <OverridesCard key={`overrides-${i.id}`} instance={i} readAt={detail.dataUpdatedAt} />
-        </PaneTabPanel>
+        {admin && (
+          <PaneTabPanel value="settings">
+            <OverridesCard key={`overrides-${i.id}`} instance={i} readAt={detail.dataUpdatedAt} />
+          </PaneTabPanel>
+        )}
       </PaneTabs>
 
-      <InstanceDialog
-        key={`${i.id}-${editing.opening}`}
-        open={editing.open}
-        onOpenChange={(open) => setEditing((e) => (e.opening === editing.opening ? { ...e, open } : e))}
-        instance={i}
-      />
+      {admin && (
+        <InstanceDialog
+          key={`${i.id}-${editing.opening}`}
+          open={editing.open}
+          onOpenChange={(open) => setEditing((e) => (e.opening === editing.opening ? { ...e, open } : e))}
+          instance={i}
+        />
+      )}
       <Dialog open={exportFix !== null} onOpenChange={(o) => !o && setExportFix(null)}>
         <DialogContent className="md:max-w-2xl">
           <DialogHeader icon={Download}>
@@ -937,6 +967,7 @@ function InstanceDetail({ id }: { id: string }) {
 
 function DraftDetail({ instance: i }: { instance: InstanceDetailData }) {
   const navigate = useNavigate()
+  const { admin } = useRights()
   const confirm = useConfirm()
   const remove = useApiMutation<void>("DELETE", `/instances/${i.id}`, {
     invalidate: ["/instances", "/overview", "/overview/attention"],
@@ -982,23 +1013,25 @@ function DraftDetail({ instance: i }: { instance: InstanceDetailData }) {
               ? `Chosen for: ${i.chosen.map((k) => capabilityLabels[k]).join(", ")}.`
               : "Nothing is chosen for it yet."}
           </p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="primary" asChild>
-              <Link to={`/instances/${i.id}/setup`}>
-                <ListChecksIcon /> Continue setup
-              </Link>
-            </Button>
-            <Button variant="danger" onClick={() => void askDelete()}>
-              <Trash2 /> Delete
-            </Button>
-          </div>
+          {admin && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" asChild>
+                <Link to={`/instances/${i.id}/setup`}>
+                  <ListChecksIcon /> Continue setup
+                </Link>
+              </Button>
+              <Button variant="danger" onClick={() => void askDelete()}>
+                <Trash2 /> Delete
+              </Button>
+            </div>
+          )}
         </div>
       </Panel>
     </div>
   )
 }
 
-function CapabilitiesPanel({ instance: i }: { instance: InstanceDetailData }) {
+function CapabilitiesPanel({ instance: i, admin }: { instance: InstanceDetailData; admin: boolean }) {
   const confirm = useConfirm()
   const remove = useApiMutation<CapabilityKey, { removed: CapabilityKey[] }>(
     "DELETE",
@@ -1039,6 +1072,7 @@ function CapabilitiesPanel({ instance: i }: { instance: InstanceDetailData }) {
             : "Everything n8n-ops can do for an instance is chosen."
         }
         action={
+          admin &&
           missing.length > 0 && (
             <Button size="sm" asChild>
               <Link to={`/instances/${i.id}/setup`}>
@@ -1056,16 +1090,18 @@ function CapabilitiesPanel({ instance: i }: { instance: InstanceDetailData }) {
         >
           <span className="min-w-0 font-semibold">{c.label}</span>
           {c.problems.length ? <Tone tone="warn">Needs a look</Tone> : <Tone tone="ok">Working</Tone>}
-          <Button
-            size="sm"
-            variant="ghost"
-            className="ms-auto"
-            aria-label={`Remove ${c.label}`}
-            onClick={() => void askRemove(c.key)}
-          >
-            <Trash2 />
-            <span className="@max-[34rem]/pane:sr-only">Remove</span>
-          </Button>
+          {admin && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ms-auto"
+              aria-label={`Remove ${c.label}`}
+              onClick={() => void askRemove(c.key)}
+            >
+              <Trash2 />
+              <span className="@max-[34rem]/pane:sr-only">Remove</span>
+            </Button>
+          )}
           {c.problems.length > 0 && <p className="w-full text-small break-words text-warn">{c.problems.join(" ")}</p>}
         </div>
       ))}

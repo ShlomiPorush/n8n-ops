@@ -4,12 +4,13 @@ import { and, desc, eq, isNull, lt, ne } from "drizzle-orm"
 import { type Context, Hono } from "hono"
 import { z } from "zod"
 import { type Ctx, changed } from "../context.ts"
-import { apiTokens, auditLog } from "../db/schema.ts"
-import { requireUser } from "../http/middleware.ts"
+import { apiTokens, auditLog, user } from "../db/schema.ts"
+import { forbiddenAnswer, ownerMayUseAgents, requireUser } from "../http/middleware.ts"
 import { fromOwnPage } from "../http/origin.ts"
 import { actorName, type Env } from "../http/types.ts"
 import { newToken, sha256 } from "../lib/crypto.ts"
 import { issuerProblem } from "../oauth/agents.ts"
+import { gateShared } from "../oauth/gate.ts"
 import { revokeAccessOfToken } from "../services/access.ts"
 import {
   compactStatus,
@@ -69,18 +70,27 @@ export function adminRoutes(ctx: Ctx) {
       })
       .safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) return c.json({ error: "invalid", issues: parsed.error.issues }, 400)
+    const actor = c.get("actor")
+    if (actor.kind !== "user") return c.json({ error: "unauthorized" }, 401)
     const token = newToken(parsed.data.kind === "mcp" ? "nops_mcp" : "nops_api")
-    const [row] = await ctx.db
-      .insert(apiTokens)
-      .values({ ...parsed.data, prefix: token.slice(0, 13), tokenHash: sha256(token) })
-      .returning({ id: apiTokens.id })
+    const row = await ctx.db.transaction(async (tx) => {
+      await gateShared(tx)
+      const [owner] = await tx.select({ role: user.role, banned: user.banned }).from(user).where(eq(user.id, actor.id))
+      if (!owner || !ownerMayUseAgents(owner)) return null
+      const [made] = await tx
+        .insert(apiTokens)
+        .values({ ...parsed.data, prefix: token.slice(0, 13), tokenHash: sha256(token), userId: actor.id })
+        .returning({ id: apiTokens.id })
+      return made ?? null
+    })
+    if (!row) return c.json(forbiddenAnswer, 403)
     await ctx.audit({
       actor: actorName(c.get("actor")),
       action: "API token created",
       target: `${parsed.data.name} (${parsed.data.kind}${parsed.data.canRequestAccess ? ", may request instance access" : ""})`,
       via: "web",
     })
-    return c.json({ id: row?.id, token })
+    return c.json({ id: row.id, token })
   })
 
   app.delete("/tokens/:id", async (c) => {

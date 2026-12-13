@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { and, eq, gt, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm"
 import type { Ctx } from "../context.ts"
-import { session } from "../db/schema.ts"
+import { session, user } from "../db/schema.ts"
 import { advisoryLocks } from "../lib/advisory-locks.ts"
 import type { AuditEntry } from "../lib/audit.ts"
 import { readSection, type Section, writeSection } from "../lib/settings.ts"
@@ -177,7 +177,7 @@ export type StoreRefused = { ok: false; reason: EndReason | "revoked" }
 export async function storeClocks(
   ctx: Pick<Ctx, "db" | "audit">,
   next: Policy,
-  { sessionId, userId, actor, changed }: { sessionId: string; userId: string; actor: string; changed: AuditEntry },
+  { sessionId, actor, changed }: { sessionId: string; actor: string; changed: AuditEntry },
 ): Promise<{ ok: true; signedOut: boolean } | StoreRefused> {
   return ctx.db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${advisoryLocks.signOuts})`)
@@ -195,16 +195,18 @@ export async function storeClocks(
       const ended = await tx
         .update(session)
         .set({ endedReason: "signed_out", endedAt: now })
-        .where(
-          and(
-            eq(session.userId, userId),
-            ne(session.id, sessionId),
-            isNull(session.endedReason),
-            gt(session.expiresAt, now),
-          ),
-        )
-        .returning({ ipAddress: session.ipAddress })
-      for (const row of ended) await ctx.audit(signedOutEntry(actor, row.ipAddress, now), tx)
+        .where(and(ne(session.id, sessionId), isNull(session.endedReason), gt(session.expiresAt, now)))
+        .returning({ ipAddress: session.ipAddress, userId: session.userId })
+      const owners = new Map(
+        (await tx.select({ id: user.id, username: user.displayUsername, name: user.name }).from(user)).map((u) => [
+          u.id,
+          u.username ?? u.name,
+        ]),
+      )
+      for (const row of ended) {
+        const entry = signedOutEntry(actor, row.ipAddress, now)
+        await ctx.audit({ ...entry, details: { ...entry.details, user: owners.get(row.userId) ?? "" } }, tx)
+      }
       signedOut = ended.length > 0
       const { generation } = await readSection(tx, "sessionSignOuts")
       await writeSection(tx, "sessionSignOuts", { generation: generation + 1, keptSessionId: sessionId })

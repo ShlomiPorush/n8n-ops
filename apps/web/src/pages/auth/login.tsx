@@ -1,4 +1,4 @@
-import { Clock, Fingerprint, LoaderCircle } from "lucide-react"
+import { CircleCheck, Clock, Fingerprint, LoaderCircle } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { Navigate, useNavigate, useSearchParams } from "react-router"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -15,7 +15,7 @@ import { AuthFrame, type TotpAnswer, TotpInput, totpAnswer } from "./shared"
 function safeNext(next: string | null): string {
   if (!next || next.length > 2048 || !next.startsWith("/") || next.startsWith("//")) return "/"
   const path = new URL(next, window.location.origin).pathname
-  return /^\/(login|setup|api)(\/|$)/.test(path) ? "/" : next
+  return /^\/(login|setup|reset-password|api)(\/|$)/.test(path) ? "/" : next
 }
 
 export function LoginPage() {
@@ -24,6 +24,7 @@ export function LoginPage() {
   const next = safeNext(params.get("next"))
   const reason = params.get("ended") ?? ""
   const ended = Object.hasOwn(endedTexts, reason) ? endedTexts[reason] : undefined
+  const passwordSet = params.get("password") === "set"
   const passwordRef = useRef<HTMLInputElement>(null)
   const status = useApi<{ hasUser: boolean; passkeys: string | null }>("/setup/status")
   const passkeys = status.data && !passkeyBlock(status.data.passkeys)
@@ -128,6 +129,14 @@ export function LoginPage() {
               <AlertDescription>{ended}</AlertDescription>
             </Alert>
           )}
+          {passwordSet && !ended && (
+            <Alert variant="info">
+              <CircleCheck />
+              <AlertDescription>
+                Your password is set. Sign in with your username and the new password.
+              </AlertDescription>
+            </Alert>
+          )}
           <Field>
             <FieldLabel htmlFor="username">Username</FieldLabel>
             <Input id="username" name="username" autoComplete="username" required autoFocus />
@@ -153,8 +162,10 @@ export function LoginPage() {
               </Button>
             )}
             <FieldDescription>
-              Locked out? On the server, run:{" "}
-              <code className="break-all">docker compose exec -u node server node dist/cli.js reset-password</code>
+              Locked out? Someone with access to the server runs this, with your username:{" "}
+              <code className="break-all">
+                docker compose exec -u node server node dist/cli.js reset-password &lt;username&gt;
+              </code>
             </FieldDescription>
           </Field>
         </FieldGroup>

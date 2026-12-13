@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { ApiError } from "@/lib/api"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { sessionEnded } from "@/lib/session"
 import { AuthFrame } from "./auth/shared"
 
@@ -35,10 +36,12 @@ async function call<T>(uid: string, path: string, body?: unknown): Promise<T> {
 
 export function ConnectApprovePage() {
   const { uid = "" } = useParams()
+  const { admin } = useRights()
   const request = useQuery({
     queryKey: ["connect", uid],
     queryFn: () => call<ConnectRequest>(uid, "request"),
     retry: false,
+    enabled: admin,
   })
   const [access, setAccess] = useState(true)
   const [state, setState] = useState<"open" | "busy" | "approved" | "denied">("open")
@@ -82,7 +85,12 @@ export function ConnectApprovePage() {
         ) : undefined
       }
     >
-      {ended ? (
+      {!admin ? (
+        <Alert variant="warn">
+          <AlertTitle>Only an admin can connect an agent</AlertTitle>
+          <AlertDescription>Ask an admin to start the connection in the agent and approve it.</AlertDescription>
+        </Alert>
+      ) : ended ? (
         <Alert variant="warn">
           <AlertTitle>This request is no longer open</AlertTitle>
           <AlertDescription>Requests last 10 minutes. Start the connection again in your agent.</AlertDescription>

@@ -1,8 +1,9 @@
 import type { Ctx } from "../context.ts"
+import type { Role } from "../db/schema.ts"
 import type { SessionStatus } from "../services/session-policy.ts"
 
 export type Actor =
-  | { kind: "user"; id: string; username: string; twoFactorEnabled: boolean; sessionId: string }
+  | { kind: "user"; id: string; username: string; role: Role; twoFactorEnabled: boolean; sessionId: string }
   | {
       kind: "token"
       id: string

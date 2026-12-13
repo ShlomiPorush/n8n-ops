@@ -1,3 +1,4 @@
+import { Hono } from "hono"
 import { describe, expect, it, vi } from "vitest"
 import type { Ctx } from "../context.ts"
 import { accessRoutes } from "./access.ts"
@@ -22,7 +23,7 @@ const ctx = {
       api: {
         getSession: async () => ({
           session: { id: "s1" },
-          user: { id: "u1", username: "operator", twoFactorEnabled: true },
+          user: { id: "u1", username: "operator", role: "admin", twoFactorEnabled: true },
         }),
       },
     },
@@ -34,7 +35,7 @@ const ctx = {
 
 async function ended(query: string) {
   asked.cursors = []
-  const res = await accessRoutes(ctx).request(`/ended${query}`)
+  const res = await new Hono().route("/api/access", accessRoutes(ctx)).request(`/api/access/ended${query}`)
   return { status: res.status, body: (await res.json()) as Record<string, unknown>, cursors: asked.cursors }
 }
 

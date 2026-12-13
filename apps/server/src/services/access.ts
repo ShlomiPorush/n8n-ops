@@ -10,8 +10,10 @@ import {
   apiTokens,
   instances,
   oauthStore,
+  user,
   workflows,
 } from "../db/schema.ts"
+import { ownerMayUseAgents } from "../http/middleware.ts"
 import { tokenActor } from "../http/types.ts"
 import type { AuditVia } from "../lib/audit.ts"
 import { newToken, sha256 } from "../lib/crypto.ts"
@@ -894,12 +896,14 @@ export async function grantForKey(ctx: Ctx, key: string, ref: string) {
       r: accessRequests,
       tokenRevokedAt: apiTokens.revokedAt,
       tokenKind: apiTokens.kind,
+      owner: { role: user.role, banned: user.banned },
       agentGrant: oauthStore.id,
       grant: accessRequestInstances,
       instance: instances,
     })
     .from(accessRequests)
     .innerJoin(apiTokens, eq(accessRequests.tokenId, apiTokens.id))
+    .innerJoin(user, eq(user.id, apiTokens.userId))
     .leftJoin(oauthStore, and(eq(oauthStore.type, "Grant"), eq(oauthStore.id, apiTokens.grantId)))
     .leftJoin(
       accessRequestInstances,
@@ -919,6 +923,7 @@ export async function grantForKey(ctx: Ctx, key: string, ref: string) {
     .where(eq(accessRequests.keyHash, sha256(key)))
   const row = rows[0]
   if (row?.r.status !== "approved" || row.tokenRevokedAt) return null
+  if (!ownerMayUseAgents(row.owner)) return null
   if (!row.r.expiresAt || row.r.expiresAt < new Date()) return null
   if (row.tokenKind === "agent" && !row.agentGrant) return null
   const matches = rows.flatMap((m) => (m.grant && m.instance ? [{ grant: m.grant, instance: m.instance }] : []))

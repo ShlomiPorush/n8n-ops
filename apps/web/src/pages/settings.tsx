@@ -818,7 +818,7 @@ export function SettingsForm({ section, active = true }: { section: string; acti
       setPending({})
       if (def?.fields.some((f) => f.type === "password" && f.name in sent)) secretSaved()
       if (section === "general") afterGeneralSave(sent)
-      if (answer?.signedOut) return { note: "Your other sessions were signed out." }
+      if (answer?.signedOut) return { note: "Every other session was signed out." }
     },
     discard: () => {
       setProblems({})

@@ -341,20 +341,20 @@ describe("saveOutcome", () => {
   })
 
   it("adds what a save did besides saving after what was saved", () => {
-    const note = "Your other sessions were signed out."
+    const note = "Every other session was signed out."
     expect(saveOutcome([{ ...general, note }], [])).toEqual({
       tone: "success",
-      text: "Settings saved. Your other sessions were signed out.",
+      text: "Settings saved. Every other session was signed out.",
     })
     expect(saveOutcome([{ ...general, note }, alerts], [])).toEqual({
       tone: "success",
-      text: "Saved the General settings and the Alerts settings. Your other sessions were signed out.",
+      text: "Saved the General settings and the Alerts settings. Every other session was signed out.",
     })
     expect(
       saveOutcome([{ ...general, note }], [{ label: "the Alerts settings", detail: "retryMin: too big" }]),
     ).toEqual({
       tone: "error",
-      text: "Saved the General settings. Your other sessions were signed out. Could not save the Alerts settings: retryMin: too big",
+      text: "Saved the General settings. Every other session was signed out. Could not save the Alerts settings: retryMin: too big",
     })
   })
 

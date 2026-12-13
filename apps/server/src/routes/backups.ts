@@ -98,19 +98,25 @@ export function backupRoutes(ctx: Ctx) {
     return c.json(await recentRuns(ctx, id === "self" ? null : id))
   })
 
+  app.post("/self/run", async (c) => {
+    try {
+      const run = await runSelfBackup(ctx)
+      await ctx.audit({
+        actor: actorName(c.get("actor")),
+        action: "Backup started",
+        target: "n8n-ops database",
+        via: "web",
+      })
+      return c.json({ ok: true, runId: run.id })
+    } catch (error) {
+      if (error instanceof NoDestinationError) return c.json({ error: "invalid", message: error.message }, 400)
+      throw error
+    }
+  })
+
   app.post("/:instanceId/run", async (c) => {
     const id = c.req.param("instanceId")
     try {
-      if (id === "self") {
-        const run = await runSelfBackup(ctx)
-        await ctx.audit({
-          actor: actorName(c.get("actor")),
-          action: "Backup started",
-          target: "n8n-ops database",
-          via: "web",
-        })
-        return c.json({ ok: true, runId: run.id })
-      }
       const [instance] = await ctx.db.select().from(instances).where(eq(instances.id, id))
       if (!instance) return c.json({ error: "not_found" }, 404)
       const run = can(instance, "backup") ? await startBackup(ctx, instance, "manual") : null

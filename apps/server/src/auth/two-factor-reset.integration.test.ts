@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { join } from "node:path"
 import { serve } from "@hono/node-server"
-import { and, eq, isNull, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import postgres from "postgres"
 import { afterAll, describe, expect, it } from "vitest"
 import { createApp } from "../app.ts"
@@ -134,6 +134,7 @@ async function setUp() {
     const [row] = await db
       .insert(apiTokens)
       .values({
+        userId: account.id,
         name: "agent",
         kind: "agent",
         prefix: "agent",
@@ -150,7 +151,13 @@ async function setUp() {
 
   const approve = async (hold: Promise<void> = Promise.resolve()) => {
     const uid = randomUUID()
-    const sessionId = value()
+    const [live] = await db
+      .select({ id: session.id })
+      .from(session)
+      .where(and(eq(session.userId, account.id), isNull(session.endedReason)))
+      .orderBy(desc(session.createdAt))
+      .limit(1)
+    const sessionId = live?.id ?? value()
     await db.insert(agentConsent).values({ key: `i:${uid}`, generation: await generation(db), sessionId })
     const p = await agents.provider()
     if (!p) throw new Error("no provider")
@@ -193,7 +200,7 @@ async function setUp() {
       taken = r
     })
     const holder = db.transaction(async (tx) => {
-      await tx.select().from(user).for("update")
+      await tx.select().from(user).for("no key update")
       taken()
       await held
     })
@@ -262,7 +269,7 @@ describe("a two-factor reset from the Account page", () => {
     expect((await s.call("GET", "/api/setup/checklist", { cookie: s.other })).status).toBe(401)
     expect(await s.db.select().from(session)).toHaveLength(1)
     expect(await s.audited("Two-factor reset")).toHaveLength(1)
-    expect(await s.audited("All agent connections ended")).toEqual(["1 (two-factor sign-in was reset)"])
+    expect(await s.audited("All agent connections ended")).toEqual([])
     expect(await s.audited("Agent disconnected")).toHaveLength(1)
     expect(s.logged).toEqual([])
   })
@@ -294,9 +301,10 @@ describe("a two-factor reset from the Account page", () => {
     const s = await setUp()
     await s.connect()
     await s.db.update(user).set({ twoFactorEnabled: false })
-    expect((await s.call("POST", "/api/auth/update-user", { json: { name: "Renamed" }, cookie: s.own })).status).toBe(
-      200,
-    )
+    const { auth } = await s.ctx.auth()
+    expect(await auth.api.updateUser({ body: { name: "Renamed" }, headers: new Headers({ cookie: s.own }) })).toEqual({
+      status: true,
+    })
     expect(await s.live()).toBe(1)
     expect((await s.call("GET", "/api/setup/checklist", { cookie: s.other })).status).toBe(200)
   })
@@ -312,7 +320,7 @@ describe("a two-factor reset from the Account page", () => {
     expect(res.status).toBe(200)
     expect(await s.live()).toBe(0)
     expect(await s.authenticators()).toBe(0)
-    expect(await s.audited("All agent connections ended")).toHaveLength(2)
+    expect(await s.audited("Agent disconnected")).toHaveLength(2)
   })
 
   it("waits for an approval still being answered while the change is written, and ends it", async () => {
@@ -376,7 +384,7 @@ describe("a two-factor reset from the Account page", () => {
             await new Promise((r) => setTimeout(r, i * 2))
             await hooks.before({ actor: USERNAME, userId: kept.userId, sessionId: kept.id })
             await s.db.update(user).set({ twoFactorEnabled: false })
-            await hooks.after({ actor: USERNAME })
+            await hooks.after({ actor: USERNAME, userId: kept.userId })
           })(),
         ])
         await s.db.update(user).set({ twoFactorEnabled: true })

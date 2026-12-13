@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { eq, sql } from "drizzle-orm"
+import { Hono } from "hono"
 import postgres from "postgres"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import type { Ctx } from "../context.ts"
@@ -80,7 +81,7 @@ beforeAll(async () => {
         api: {
           getSession: async () => ({
             session: { id: "s1" },
-            user: { id: "u1", username: "operator", twoFactorEnabled: true },
+            user: { id: "u1", username: "operator", role: "admin", twoFactorEnabled: true },
           }),
         },
       },
@@ -233,10 +234,12 @@ describe("a copy that was verified on its last attempt", () => {
 
 describe("a destination being deleted", () => {
   const remove = (id: string) =>
-    destinationRoutes(ctx).request(`http://ops.example.com/${id}?files=delete`, {
-      method: "DELETE",
-      headers: { origin: "http://ops.example.com" },
-    })
+    new Hono()
+      .route("/api/destinations", destinationRoutes(ctx))
+      .request(`http://ops.example.com/api/destinations/${id}?files=delete`, {
+        method: "DELETE",
+        headers: { origin: "http://ops.example.com" },
+      })
   const destination = async (run: Partial<typeof backupRuns.$inferInsert>, copy: "ok" | "pending") => {
     const tag = randomBytes(4).toString("hex")
     const [d] = await ctx.db

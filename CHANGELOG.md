@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Users and roles.** An admin adds users on the new Users page and gives each one a role: Admin manages everything, Operator also runs backups, problem actions and refreshes, and Viewer only reads. A new user gets an invite link, by email or copied, that works for 72 hours, chooses a password with it, and sets up two-factor at the first sign-in. Users are disabled, never deleted, and n8n-ops always keeps one admin with two-factor. The existing account becomes the first admin, and its API tokens and agent connections stay with it. `reset-password` takes a username when there is more than one user.
+
+### Changed
+
+- **Only admins connect agents and create API tokens for now**, and restore, moves and the archive browser are admin only.
+- **Lengthening the session limits signs out the other sessions of every user**, not only the admin's.
+- **Needs downtime.** The database gains users and roles in a way the earlier release cannot run beside: update to this release with the update with downtime in [docs/deploy.md](docs/deploy.md).
+
 ## [0.21.3] - 2026-12-13
 
 ### Added

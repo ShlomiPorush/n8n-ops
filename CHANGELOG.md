@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-13
+
 ### Added
 
 - **MCP clients show the n8n-ops logo.** The MCP server now gives its logo, as a 128 px PNG and as an SVG, inline in its server information, with the installation's public URL as its website.

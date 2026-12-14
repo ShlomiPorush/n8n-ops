@@ -93,16 +93,31 @@ async function setUp() {
   registerInviteLinks()
   const app = createApp(ctx, { mounts: features(ctx).mounts })
 
-  const call = (method: string, path: string, { json, cookie = "" }: { json?: unknown; cookie?: string } = {}) => {
+  const call = (
+    method: string,
+    path: string,
+    { json, cookie = "", bearer }: { json?: unknown; cookie?: string; bearer?: string } = {},
+  ) => {
     ip += 1
     return app.request(
       `${ORIGIN}${path}`,
       {
         method,
-        headers: { origin: ORIGIN, ...(json !== undefined ? { "content-type": "application/json" } : {}), cookie },
+        headers: {
+          origin: ORIGIN,
+          ...(json !== undefined ? { "content-type": "application/json" } : {}),
+          ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+          cookie,
+        },
         body: json !== undefined ? JSON.stringify(json) : undefined,
       },
-      { incoming: { socket: { remoteAddress: `10.4.${Math.floor(ip / 250)}.${ip % 250}` }, headers: {} } },
+      {
+        incoming: {
+          socket: { remoteAddress: `10.4.${Math.floor(ip / 250)}.${ip % 250}` },
+          headers: {},
+          rawHeaders: bearer ? ["authorization", `Bearer ${bearer}`] : [],
+        },
+      },
     )
   }
 
@@ -442,6 +457,8 @@ describe("instance reach", () => {
     const viewer = await s.accept(s.owner.cookie, "Vic", "viewer", true, { all: false, ids: [d.alpha.id] })
     const shown: Record<string, string[]> = {
       "GET /api/account/telegram": ["/api/account/telegram"],
+      "GET /api/admin/agents": ["/api/admin/agents"],
+      "GET /api/admin/tokens": ["/api/admin/tokens"],
       "GET /api/backups": ["/api/backups"],
       "GET /api/backups/:instanceId/runs": [`/api/backups/${d.alpha.id}/runs`],
       "GET /api/events": [],
@@ -458,6 +475,7 @@ describe("instance reach", () => {
       "GET /api/session": ["/api/session"],
       "GET /api/session/me": ["/api/session/me"],
       "GET /api/workflows": ["/api/workflows"],
+      "GET /connect/approve/:uid/request": [],
     }
     const reads = Object.entries(USER_ROUTES)
       .filter(([key, need]) => key.startsWith("GET ") && need !== "admin")
@@ -587,5 +605,87 @@ describe("instance reach", () => {
       .from(auditLog)
       .where(eq(auditLog.action, "User instances changed"))
     expect(changes).toHaveLength(2)
+  })
+})
+
+describe("agents per user", () => {
+  const tokenOf = async (s: Awaited<ReturnType<typeof setUp>>, cookie: string, name: string) => {
+    const res = await s.call("POST", "/api/admin/tokens", { cookie, json: { name, kind: "rest" } })
+    expect(res.status, await res.clone().text()).toBe(200)
+    return (await res.json()) as { id: string; token: string }
+  }
+
+  it("lets an operator's token read only the operator's instances, and never the Workers", async () => {
+    const s = await setUp()
+    const d = await twoInstances(s.db)
+    const op = await s.accept(s.owner.cookie, "Olga", "operator", true, { all: false, ids: [d.alpha.id] })
+    const asking = await s.call("POST", "/api/admin/tokens", {
+      cookie: op.cookie,
+      json: { name: "asks", kind: "rest", canRequestAccess: true },
+    })
+    expect(asking.status).toBe(403)
+    const { token } = await tokenOf(s, op.cookie, "olga-script")
+    const read = (path: string) => s.call("GET", path, { bearer: token })
+    for (const path of [
+      "/api/v1/problems?status=all",
+      `/api/v1/problems/${d.shared.id}`,
+      "/api/v1/instances",
+      "/api/v1/queues",
+      "/api/v1/backups",
+      "/api/v1/workflows",
+      "/api/v1/health?instance=alpha",
+      "/api/v1/agent/endpoints",
+      "/api/v1/agent/access",
+    ]) {
+      const res = await read(path)
+      const body = await res.text()
+      expect(res.status, path).toBe(200)
+      expect(body, path).not.toMatch(HIDDEN)
+    }
+    for (const path of [
+      `/api/v1/problems/${d.hidden.id}`,
+      `/api/v1/problems/${d.shared.id}?workflow=${d.sharedHidden.id}`,
+      `/api/v1/problems/${d.hidden.id}/execution`,
+      "/api/v1/health?instance=beta-hidden",
+    ])
+      expect((await read(path)).status, path).toBe(404)
+    expect((await read("/api/v1/workers")).status).toBe(403)
+    expect((await read("/api/v1/worker-health?worker=w1")).status).toBe(403)
+    await s.db.update(instances).set({
+      apiKeyEnc: "stored",
+      scopes: ["workflow:read"],
+      version: "2.20.0",
+      setupState: "complete",
+      chosenCapabilities: ["monitor", "agents"],
+      agentAccess: { enabled: true, scopes: ["workflow:read"] },
+    })
+    const found = (await (await read("/api/v1/workflows")).json()) as {
+      data: { access: { requestable: boolean; grantableScopes: string[] } }[]
+    }
+    expect(found.data.length).toBeGreaterThan(0)
+    expect(found.data.map((w) => w.access)).toEqual(found.data.map(() => ({ requestable: false, grantableScopes: [] })))
+    const endpoints = (await (await read("/api/v1/agent/endpoints")).json()) as { endpoints: { path: string }[] }
+    expect(endpoints.endpoints.map((e) => e.path)).not.toContain("/api/v1/workers")
+    const admin = await tokenOf(s, s.owner.cookie, "owner-script")
+    expect((await s.call("GET", "/api/v1/workers", { bearer: admin.token })).status).toBe(200)
+    expect(await (await s.call("GET", "/api/v1/instances", { bearer: admin.token })).text()).toMatch(/beta-hidden/)
+  })
+
+  it("shows and revokes only a user's own tokens, and stops them when the user is disabled", async () => {
+    const s = await setUp()
+    const viewer = await s.accept(s.owner.cookie, "Vic", "viewer")
+    const mine = await tokenOf(s, viewer.cookie, "vic-script")
+    const theirs = await tokenOf(s, s.owner.cookie, "owner-script")
+    const listed = async (cookie: string) =>
+      ((await (await s.call("GET", "/api/admin/tokens", { cookie })).json()) as { name: string; owner: string }[])
+        .map((t) => `${t.name}:${t.owner}`)
+        .sort()
+    expect(await listed(viewer.cookie)).toEqual(["vic-script:vic"])
+    expect(await listed(s.owner.cookie)).toEqual(["owner-script:owner", "vic-script:vic"])
+    expect((await s.call("DELETE", `/api/admin/tokens/${theirs.id}`, { cookie: viewer.cookie })).status).toBe(404)
+    expect((await s.call("GET", "/api/v1/instances", { bearer: theirs.token })).status).toBe(200)
+    expect((await s.call("GET", "/api/v1/instances", { bearer: mine.token })).status).toBe(200)
+    expect((await s.call("POST", `/api/users/${viewer.id}/disable`, { cookie: s.owner.cookie })).status).toBe(200)
+    expect((await s.call("GET", "/api/v1/instances", { bearer: mine.token })).status).toBe(401)
   })
 })

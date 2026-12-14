@@ -10,12 +10,12 @@ describe("what each role may do", () => {
     expect(rightsOf(undefined)).toEqual({ admin: false, act: false })
   })
 
-  it("shows the Agents and System pages only to admins", () => {
+  it("shows Agent Access and the System pages only to admins, and Connected Agents to everyone", () => {
     const paths = (admin: boolean) => groupsFor(admin).flatMap((g) => g.items.map((i) => i.to))
     expect(paths(true)).toEqual(
       expect.arrayContaining(["/agents", "/access", "/workers", "/settings", "/users", "/audit"]),
     )
-    expect(paths(false)).toEqual(["/", "/problems", "/instances", "/workflows", "/backups"])
+    expect(paths(false)).toEqual(["/", "/problems", "/instances", "/workflows", "/backups", "/agents"])
     expect(pageGroupsFor(false).flatMap((g) => g.items.map((i) => i.to))).toContain("/account")
   })
 })

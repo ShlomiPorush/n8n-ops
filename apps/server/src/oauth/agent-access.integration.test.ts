@@ -320,16 +320,16 @@ describe("the check on every call", () => {
     expect((await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, row.id)))[0]?.endReason).toBe("account")
   })
 
-  it("ends a connection whose owner was disabled or is no longer an admin", async () => {
-    for (const change of [{ banned: true }, { role: "operator" as const }]) {
-      const { token, row } = await connected()
-      await ctx.db.update(user).set(change).where(eq(user.id, "u1"))
-      try {
-        expect((await agents.verify(token, "rest")).ok).toBe(false)
-        expect((await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, row.id)))[0]?.endReason).toBe("rights")
-      } finally {
-        await ctx.db.update(user).set({ banned: false, role: "admin" }).where(eq(user.id, "u1"))
-      }
+  it("ends a connection whose owner was disabled, and keeps one whose owner is no longer an admin", async () => {
+    const { token, row } = await connected()
+    await ctx.db.update(user).set({ role: "operator" }).where(eq(user.id, "u1"))
+    try {
+      expect(await agents.verify(token, "rest")).toMatchObject({ ok: true, account: { role: "operator" } })
+      await ctx.db.update(user).set({ banned: true }).where(eq(user.id, "u1"))
+      expect((await agents.verify(token, "rest")).ok).toBe(false)
+      expect((await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, row.id)))[0]?.endReason).toBe("rights")
+    } finally {
+      await ctx.db.update(user).set({ banned: false, role: "admin" }).where(eq(user.id, "u1"))
     }
   })
 
@@ -372,7 +372,12 @@ describe("the REST API's policy check", () => {
     ctx.agents = {
       verify: async (token: string) =>
         token === agentSecret
-          ? { ok: true as const, row: agentRow, canRequestAccess: false }
+          ? {
+              ok: true as const,
+              row: agentRow,
+              canRequestAccess: false,
+              account: { role: "admin", banned: false, twoFactorEnabled: true },
+            }
           : { ok: false as const, reason: "invalid" as const },
       provider: async () => null,
       stillLive: async () => true,
@@ -715,7 +720,7 @@ describe("making and ending connections, in each order", () => {
     ctx.agents = agents
     const p = await agents.provider()
     if (!p) throw new Error("no provider")
-    const decide = async (session: string, gen?: number) => {
+    const decide = async (session: string, gen?: number, scopes = ["ops:read"]) => {
       const uid = value()
       await signedIn(ctx, session)
       await ctx.db
@@ -728,10 +733,10 @@ describe("making and ending connections, in each order", () => {
         approve: true,
         accountId: "u1",
         issuer,
-        record: { name: "order", scopes: ["ops:read"], via: "code", redirectHost: null, approvedBy: "owner" },
+        record: { name: "order", scopes, via: "code", redirectHost: null, approvedBy: "owner" },
         makeGrant: () => {
           const grant = new p.provider.Grant({ accountId: "u1", clientId: CLI_CLIENT })
-          grant.addResourceScope(resources(issuer).rest, "ops:read")
+          grant.addResourceScope(resources(issuer).rest, scopes.join(" "))
           return grant.save()
         },
       })
@@ -752,6 +757,14 @@ describe("making and ending connections, in each order", () => {
     expect(await s.live()).toBe(1)
     await endEveryConnection(s.ctx, "all", { by: "owner", via: "web" })
     expect(await s.live()).toBe(0)
+  })
+
+  it("refuses instance access when the role read under the lock no longer allows it", async () => {
+    const s = await setUp()
+    await s.ctx.db.update(user).set({ role: "viewer" }).where(eq(user.id, "u1"))
+    expect((await s.decide(value(), undefined, ["ops:read", "ops:access"])).kind).toBe("gone")
+    expect(await s.live()).toBe(0)
+    expect((await s.decide(value())).kind).toBe("approved")
   })
 
   it("refuses a request opened before Disconnect all and answered after it", async () => {

@@ -12,6 +12,7 @@ export type Actor =
       tokenKind: "mcp" | "rest"
       canRequestAccess: boolean
       manual: boolean
+      owner: { id: string; role: Role }
     }
 
 export type Env = { Variables: { actor: Actor; ctx: Ctx; session: SessionStatus; reach: Reach } }

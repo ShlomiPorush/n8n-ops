@@ -13,7 +13,7 @@ import {
   user,
   workflows,
 } from "../db/schema.ts"
-import { ownerMayUseAgents } from "../http/middleware.ts"
+import { ownerMayRequestAccess, roleOf } from "../http/middleware.ts"
 import { tokenActor } from "../http/types.ts"
 import type { AuditVia } from "../lib/audit.ts"
 import { newToken, sha256 } from "../lib/crypto.ts"
@@ -29,6 +29,7 @@ import { type FetchLike, N8nClient } from "../n8n/client.ts"
 import { availableChannels, channelsFor } from "./access-channels.ts"
 import { can, effectiveScopes, type Instance, unsupportedVersion } from "./instances.ts"
 import { retrying } from "./problems.ts"
+import { reaches, reachOf } from "./reach.ts"
 
 export class AccessError extends Error {
   constructor(
@@ -896,7 +897,7 @@ export async function grantForKey(ctx: Ctx, key: string, ref: string) {
       r: accessRequests,
       tokenRevokedAt: apiTokens.revokedAt,
       tokenKind: apiTokens.kind,
-      owner: { role: user.role, banned: user.banned },
+      owner: { id: user.id, role: user.role, banned: user.banned, twoFactorEnabled: user.twoFactorEnabled },
       agentGrant: oauthStore.id,
       grant: accessRequestInstances,
       instance: instances,
@@ -923,11 +924,13 @@ export async function grantForKey(ctx: Ctx, key: string, ref: string) {
     .where(eq(accessRequests.keyHash, sha256(key)))
   const row = rows[0]
   if (row?.r.status !== "approved" || row.tokenRevokedAt) return null
-  if (!ownerMayUseAgents(row.owner)) return null
+  if (!ownerMayRequestAccess(row.owner)) return null
   if (!row.r.expiresAt || row.r.expiresAt < new Date()) return null
   if (row.tokenKind === "agent" && !row.agentGrant) return null
   const matches = rows.flatMap((m) => (m.grant && m.instance ? [{ grant: m.grant, instance: m.instance }] : []))
-  const found = matches.find((m) => m.instance.name === ref) ?? matches.find((m) => m.instance.id === ref.toLowerCase())
+  const named = matches.find((m) => m.instance.name === ref) ?? matches.find((m) => m.instance.id === ref.toLowerCase())
+  const reach = await reachOf(ctx.db, { id: row.owner.id, role: roleOf(row.owner) })
+  const found = named && reaches(reach, named.instance.id) ? named : undefined
   return { request: row.r, grant: found?.grant ?? null, instance: found?.instance ?? null }
 }
 

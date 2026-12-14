@@ -24,10 +24,10 @@ export const USER_ROUTES: Record<string, Need> = {
   "POST /api/admin/keys/backup": "admin",
   "POST /api/admin/keys/backup/confirm": "admin",
   "GET /api/admin/keys/app": "admin",
-  "GET /api/admin/tokens": "admin",
-  "POST /api/admin/tokens": "admin",
-  "DELETE /api/admin/tokens/:id": "admin",
-  "GET /api/admin/agents": "admin",
+  "GET /api/admin/tokens": "read",
+  "POST /api/admin/tokens": "read",
+  "DELETE /api/admin/tokens/:id": "read",
+  "GET /api/admin/agents": "read",
   "POST /api/admin/agents/disconnect-all": "admin",
   "GET /api/admin/audit": "admin",
   "GET /api/admin/database": "admin",
@@ -130,8 +130,8 @@ export const USER_ROUTES: Record<string, Need> = {
   "POST /api/workflows/moves/preview": "admin",
   "POST /api/workflows/moves": "admin",
 
-  "GET /connect/approve/:uid/request": "admin",
-  "POST /connect/approve/:uid/decision": "admin",
+  "GET /connect/approve/:uid/request": "read",
+  "POST /connect/approve/:uid/decision": "read",
 }
 
 const RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2 }

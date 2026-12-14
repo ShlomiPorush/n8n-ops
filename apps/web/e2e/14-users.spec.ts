@@ -17,13 +17,14 @@ let userContext: BrowserContext
 let user: Page
 const forbidden: string[] = []
 
-const adminOnly = ["/agents", "/access", "/workers", "/settings", "/users", "/audit"]
+const adminOnly = ["/access", "/workers", "/settings", "/users", "/audit"]
 const everyone = [
   ["Overview", "/"],
   ["Problems", "/problems"],
   ["Instances", "/instances"],
   ["Workflows", "/workflows"],
   ["Backups", "/backups"],
+  ["Connected Agents", "/agents"],
 ] as const
 
 test.beforeAll(async ({ browser }) => {
@@ -166,7 +167,7 @@ test("an operator moves through every page without a refused request", async () 
     await expect(user.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0)
   }
 
-  for (const path of ["/users", "/settings/general", "/workers", "/audit", "/agents", "/instances/new"]) {
+  for (const path of ["/users", "/settings/general", "/workers", "/audit", "/access", "/instances/new"]) {
     await user.goto(path)
     await expect(user).toHaveURL(/\/$/)
     await expect(user.getByRole("heading", { name: "Overview" })).toBeVisible()

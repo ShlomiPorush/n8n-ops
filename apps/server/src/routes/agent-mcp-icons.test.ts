@@ -12,7 +12,12 @@ const webPublic = fileURLToPath(new URL("../../../web/public/", import.meta.url)
 const largestInlineIconClientsTake = 32 * 1024
 
 async function initialize(icons: Icon[], websiteUrl?: string) {
-  const server = buildMcpServer({ version: "1.2.3" } as Ctx, (_tool, _kind, _args, run) => run(), { icons, websiteUrl })
+  const server = buildMcpServer(
+    { version: "1.2.3" } as Ctx,
+    (_tool, _kind, _args, run) => run(),
+    { admin: true, reach: null },
+    { icons, websiteUrl },
+  )
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: "test", version: "1" })
   await server.connect(serverSide)

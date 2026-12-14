@@ -246,15 +246,23 @@ describe("the closed route table", () => {
 
 describe("the endpoints listing", () => {
   it("lists only the areas a connection holds, with the revision", () => {
-    const readOnly = listing(["read"])
+    const readOnly = listing(["read"], true)
     expect(readOnly.revision).toBe(REVISION)
     expect(readOnly.revision).toMatch(/^[A-Za-z0-9._-]{1,128}$/)
     expect(readOnly.endpoints.some((e) => e.area === "access")).toBe(false)
     expect(readOnly.count).toBe(readOnly.endpoints.length)
-    expect(listing(["read", "access"]).endpoints.some((e) => e.path === "/api/v1/access-requests")).toBe(true)
-    expect(listing(["read", "access"], "access").endpoints.every((e) => e.area === "access" || e.area === "any")).toBe(
-      true,
-    )
+    expect(listing(["read", "access"], true).endpoints.some((e) => e.path === "/api/v1/access-requests")).toBe(true)
+    expect(
+      listing(["read", "access"], true, "access").endpoints.every((e) => e.area === "access" || e.area === "any"),
+    ).toBe(true)
+  })
+
+  it("leaves the Workers out for an agent whose account is not an admin", () => {
+    const paths = (admin: boolean) => listing(["read"], admin).endpoints.map((e) => e.path)
+    expect(paths(true)).toEqual(expect.arrayContaining(["/api/v1/workers", "/api/v1/worker-health"]))
+    expect(paths(false)).not.toContain("/api/v1/workers")
+    expect(paths(false)).not.toContain("/api/v1/worker-health")
+    expect(paths(false)).toContain("/api/v1/problems")
   })
 })
 

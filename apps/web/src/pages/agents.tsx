@@ -34,6 +34,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useApi, useApiMutation } from "@/lib/api"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { toast } from "@/lib/toast"
 
 type Token = {
@@ -47,16 +48,29 @@ type Token = {
   connectedVia: "browser" | "code" | null
   redirectHost: string | null
   approvedBy: string | null
+  owner: string
+}
+
+type AgentsState = {
+  enabled: boolean
+  base: string
+  problem: string | null
+  mayRequestAccess: boolean
 }
 
 export function AgentsPage() {
   const tokens = useApi<Token[]>("/admin/tokens")
+  const { admin } = useRights()
   return (
     <Page
       title="Connected Agents"
       live={tokens}
       updated={false}
-      description="Agents and scripts that use n8n-ops: the ones you approved, and tokens made by hand. You can disconnect or revoke any of them here."
+      description={
+        admin
+          ? "Agents and scripts that use n8n-ops, of every user: the ones approved, and tokens made by hand. You can disconnect or revoke any of them here."
+          : "Your agents and scripts: the ones you approved, and tokens you made by hand. They see what you see. You can disconnect or revoke them here."
+      }
       className="max-w-5xl"
     >
       <ConnectCard />
@@ -66,22 +80,25 @@ export function AgentsPage() {
 }
 
 function ConnectCard() {
-  const general = useApi<{ publicUrl: string }>("/settings/general")
-  const agents = useApi<{ enabled: boolean; idleDays: number }>("/settings/agents")
-  const state = useApi<{ problem: string | null }>("/admin/agents")
-  const base = (general.data?.publicUrl ?? "").replace(/\/+$/, "")
-  if (general.isLoading || agents.isLoading || state.isLoading) return null
-  if (agents.data && !agents.data.enabled)
-    return (
+  const state = useApi<AgentsState>("/admin/agents")
+  const { admin } = useRights()
+  const base = state.data?.base ?? ""
+  if (state.isLoading) return null
+  if (state.data && !state.data.enabled)
+    return admin ? (
       <Locked title="Agents are off" to="/settings/agents" action="Open Agent Connections">
         No agent can connect or use n8n-ops while agents are off. Turn them on in Settings → Agent Connections.
       </Locked>
+    ) : (
+      <Locked title="Agents are off">No agent can connect while agents are off. Ask an admin to turn them on.</Locked>
     )
   if (!base || state.data?.problem)
-    return (
+    return admin ? (
       <Locked title="Set a public URL agents can use" to="/settings/general" action="Open General">
         {state.data?.problem ?? "Agents connect to the address people open. Set it in Settings → General."}
       </Locked>
+    ) : (
+      <Locked title="Agents cannot connect yet">An admin needs to set the public URL agents use.</Locked>
     )
   return (
     <Panel>
@@ -155,6 +172,7 @@ function Labelled({ label, children }: { label: string; children: React.ReactNod
 
 function AgentsCard() {
   const tokens = useApi<Token[]>("/admin/tokens")
+  const { admin } = useRights()
   const confirm = useConfirm()
   const endAll = useApiMutation<void, { ended: number }>("POST", "/admin/agents/disconnect-all", {
     invalidate: ["/admin/tokens"],
@@ -204,9 +222,11 @@ function AgentsCard() {
           count={tokens.data ? list.length : undefined}
           description="Each can read n8n-ops; some may also ask for temporary access to an n8n instance, which a person approves each time."
           action={
-            <Button size="sm" variant="danger" disabled={endAll.isPending} onClick={() => void askEndAll()}>
-              <Trash2 /> Disconnect all
-            </Button>
+            admin && (
+              <Button size="sm" variant="danger" disabled={endAll.isPending} onClick={() => void askEndAll()}>
+                <Trash2 /> Disconnect all
+              </Button>
+            )
           }
         />
         {loadView(tokens) === "failed" ? (
@@ -221,6 +241,7 @@ function AgentsCard() {
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Rights</TableHead>
+                {admin && <TableHead>Owner</TableHead>}
                 <TableHead>Approved</TableHead>
                 <TableHead className="text-end">Last used</TableHead>
                 <TableHead />
@@ -254,6 +275,11 @@ function AgentsCard() {
                       {t.canRequestAccess && <Badge variant="line">may request access</Badge>}
                     </span>
                   </TableCell>
+                  {admin && (
+                    <TableCell>
+                      <UserText>{t.owner}</UserText>
+                    </TableCell>
+                  )}
                   <TableCell className="text-muted-foreground">
                     <When value={t.createdAt} />
                     {t.approvedBy ? (
@@ -287,6 +313,7 @@ function AgentsCard() {
 }
 
 function HandMadeToken() {
+  const mayRequestAccess = useApi<AgentsState>("/admin/agents").data?.mayRequestAccess === true
   const [open, setOpen] = useState(false)
   const [name, setName] = useState("")
   const [kind, setKind] = useState<"mcp" | "rest">("mcp")
@@ -378,20 +405,22 @@ function HandMadeToken() {
                     ]}
                   />
                 </Field>
-                <Field orientation="horizontal">
-                  <Checkbox
-                    id="token-access"
-                    checked={canRequestAccess}
-                    onCheckedChange={(v) => setCanRequestAccess(v === true)}
-                  />
-                  <FieldContent>
-                    <FieldLabel htmlFor="token-access">May request access to n8n instances</FieldLabel>
-                    <FieldDescription>
-                      The agent can ask for temporary API access to an instance for a task. Nothing is granted until a
-                      person approves the request.
-                    </FieldDescription>
-                  </FieldContent>
-                </Field>
+                {mayRequestAccess && (
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="token-access"
+                      checked={canRequestAccess}
+                      onCheckedChange={(v) => setCanRequestAccess(v === true)}
+                    />
+                    <FieldContent>
+                      <FieldLabel htmlFor="token-access">May request access to n8n instances</FieldLabel>
+                      <FieldDescription>
+                        The agent can ask for temporary API access to an instance for a task. Nothing is granted until a
+                        person approves the request.
+                      </FieldDescription>
+                    </FieldContent>
+                  </Field>
+                )}
               </FieldGroup>
             </form>
           )}

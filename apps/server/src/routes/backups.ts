@@ -5,7 +5,14 @@ import type { Ctx } from "../context.ts"
 import { backupDestinations, backupRuns, instances } from "../db/schema.ts"
 import { requireUser } from "../http/middleware.ts"
 import { actorName, type Env } from "../http/types.ts"
-import { NoDestinationError, recentRuns, runSelfBackup, startBackup, usableWorker } from "../services/backups.ts"
+import {
+  HIDDEN_BACKUP_ERROR,
+  NoDestinationError,
+  recentRuns,
+  runSelfBackup,
+  startBackup,
+  usableWorker,
+} from "../services/backups.ts"
 import { describeLocation, destinationsFor } from "../services/destinations/index.ts"
 import { can, NoApiKey } from "../services/instances.ts"
 import { inReach, reaches } from "../services/reach.ts"
@@ -35,17 +42,15 @@ const refused = (issues: { path: PropertyKey[] }[]) => ({
 
 const withArchive = inArray(backupRuns.status, ["ok", "partial"])
 
-const HIDDEN_ERROR = "The backup failed. An admin can see why."
-
 type Copy = { error: string | null }
 
 const plainRun = <R extends { error: string | null; refusal: unknown }>(run: R): R => ({
   ...run,
-  error: run.error ? HIDDEN_ERROR : null,
+  error: run.error ? HIDDEN_BACKUP_ERROR : null,
   refusal: null,
 })
 
-const plainCopy = <C extends Copy>(copy: C): C => ({ ...copy, error: copy.error ? HIDDEN_ERROR : null })
+const plainCopy = <C extends Copy>(copy: C): C => ({ ...copy, error: copy.error ? HIDDEN_BACKUP_ERROR : null })
 
 const isAdmin = (c: Context<Env>) => {
   const actor = c.get("actor")

@@ -65,15 +65,13 @@ type Invited = { kind: "mailed" } | { kind: "copy"; link: string }
 
 const roleLabels: Record<Role, string> = { admin: "Admin", operator: "Operator", viewer: "Viewer" }
 
-const roleOptions = [
-  { value: "viewer", label: "Viewer", hint: "Reads its instances and changes nothing." },
-  { value: "operator", label: "Operator", hint: "Also runs backups, refreshes and problem actions on its instances." },
-  {
-    value: "admin",
-    label: "Admin",
-    hint: "Reaches every instance and manages users, settings, agents, workers and restores.",
-  },
-]
+const roleMeanings: Record<Role, string> = {
+  viewer: "Reads its instances and changes nothing.",
+  operator: "Also runs backups, refreshes and problem actions on its instances.",
+  admin: "Reaches every instance and manages users, settings, agents, workers and restores.",
+}
+
+const roleOptions = (["viewer", "operator", "admin"] as const).map((value) => ({ value, label: roleLabels[value] }))
 
 const everyInstance: InstanceAccess = { all: true, ids: [] }
 
@@ -352,7 +350,7 @@ function AddUserDialog({ canEmail, onClose }: { canEmail: boolean; onClose: () =
                   onChange={(v) => setRole(v as Role)}
                   options={roleOptions}
                 />
-                <FieldDescription>{roleOptions.find((o) => o.value === role)?.hint}</FieldDescription>
+                <FieldDescription>{roleMeanings[role]}</FieldDescription>
               </Field>
               {role !== "admin" && (
                 <Field>
@@ -501,7 +499,7 @@ function RoleDialog({ user, onClose }: { user: User; onClose: () => void }) {
               onChange={(v) => setRole(v as Role)}
               options={roleOptions}
             />
-            <FieldDescription>{roleOptions.find((o) => o.value === role)?.hint}</FieldDescription>
+            <FieldDescription>{roleMeanings[role]}</FieldDescription>
           </Field>
           {error && <FieldError>{error}</FieldError>}
         </FieldGroup>

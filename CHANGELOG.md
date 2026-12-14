@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **The role list in Add a User and Change role shows every role's name in full.** The list shows only the names; the chosen role's description stays under the field.
+
 ## [0.22.0] - 2026-12-14
 
 ### Added

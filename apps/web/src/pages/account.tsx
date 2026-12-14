@@ -16,6 +16,7 @@ import { PasswordInput } from "@/components/ui/password-input"
 import { authClient, authErrorText } from "@/lib/auth-client"
 import { toast } from "@/lib/toast"
 import { PasskeysPanel } from "@/pages/account-passkeys"
+import { TelegramPanel } from "@/pages/account-telegram"
 import { SettingRow } from "@/pages/settings"
 
 export function AccountPage() {
@@ -28,7 +29,7 @@ export function AccountPage() {
   return (
     <Page
       title="Account"
-      description={`Your password, two-factor sign-in and passkeys.${username ? ` Signed in as ${username}.` : ""}`}
+      description={`Your password, two-factor sign-in, passkeys and Telegram.${username ? ` Signed in as ${username}.` : ""}`}
       className="max-w-3xl"
     >
       <Panel>
@@ -52,6 +53,7 @@ export function AccountPage() {
         <ForgotPassword username={username} />
       </Panel>
       <PasskeysPanel />
+      <TelegramPanel />
       {changing && <ChangePasswordDialog opener={changeButton} onClose={() => setChanging(false)} />}
       {resetting && <ResetTwoFactorDialog opener={resetButton} onClose={() => setResetting(false)} />}
     </Page>

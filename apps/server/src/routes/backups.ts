@@ -8,6 +8,7 @@ import { actorName, type Env } from "../http/types.ts"
 import { NoDestinationError, recentRuns, runSelfBackup, startBackup, usableWorker } from "../services/backups.ts"
 import { describeLocation, destinationsFor } from "../services/destinations/index.ts"
 import { can, NoApiKey } from "../services/instances.ts"
+import { inReach, reaches } from "../services/reach.ts"
 import {
   type ArchiveSource,
   archivedWorkflow,
@@ -34,6 +35,23 @@ const refused = (issues: { path: PropertyKey[] }[]) => ({
 
 const withArchive = inArray(backupRuns.status, ["ok", "partial"])
 
+const HIDDEN_ERROR = "The backup failed. An admin can see why."
+
+type Copy = { error: string | null }
+
+const plainRun = <R extends { error: string | null; refusal: unknown }>(run: R): R => ({
+  ...run,
+  error: run.error ? HIDDEN_ERROR : null,
+  refusal: null,
+})
+
+const plainCopy = <C extends Copy>(copy: C): C => ({ ...copy, error: copy.error ? HIDDEN_ERROR : null })
+
+const isAdmin = (c: Context<Env>) => {
+  const actor = c.get("actor")
+  return actor.kind === "user" && actor.role === "admin"
+}
+
 export function backupRoutes(ctx: Ctx) {
   const app = new Hono<Env>()
   app.use("*", requireUser(ctx))
@@ -52,7 +70,19 @@ export function backupRoutes(ctx: Ctx) {
   const brief = (d: typeof backupDestinations.$inferSelect) => ({ id: d.id, name: d.name, kind: d.kind })
 
   app.get("/", async (c) => {
-    const all = await ctx.db.select().from(instances).orderBy(asc(instances.name))
+    const admin = isAdmin(c)
+    const shown = (last: Awaited<ReturnType<typeof latest>>) =>
+      admin
+        ? last
+        : {
+            lastRun: last.lastRun && plainRun(last.lastRun),
+            lastOk: last.lastOk && plainRun(last.lastOk),
+          }
+    const all = await ctx.db
+      .select()
+      .from(instances)
+      .where(inReach(instances.id, c.get("reach")))
+      .orderBy(asc(instances.name))
     const keys = await ctx.settings.get("keys")
     const defaults = await ctx.settings.get("defaults")
     const destinations = await ctx.db.select().from(backupDestinations).orderBy(asc(backupDestinations.name))
@@ -62,7 +92,7 @@ export function backupRoutes(ctx: Ctx) {
         return {
           id: i.id,
           name: i.name,
-          ...(await latest(i.id)),
+          ...shown(await latest(i.id)),
           destinations: (await destinationsFor(ctx, i)).map(brief),
           backupTime: s.backupTime,
           staleBackupHours: s.staleBackupHours,
@@ -78,24 +108,38 @@ export function backupRoutes(ctx: Ctx) {
       configured: Boolean(keys.backupRecipient && enabled.length),
       backupKey: Boolean(keys.backupRecipient),
       backupTime: defaults.backupTime,
-      destinations: destinations.map((d) => ({
-        ...brief(d),
-        enabled: d.enabled,
-        isDefault: d.isDefault,
-        where: describeLocation(d),
-      })),
+      destinations: admin
+        ? destinations.map((d) => ({
+            ...brief(d),
+            enabled: d.enabled,
+            isDefault: d.isDefault,
+            where: describeLocation(d),
+          }))
+        : [],
       instances: rows,
-      self: {
-        ...(await latest(null)),
-        destinations: (await destinationsFor(ctx, null)).map(brief),
-        staleBackupHours: defaults.staleBackupHours,
-      },
+      self: admin
+        ? {
+            ...(await latest(null)),
+            destinations: (await destinationsFor(ctx, null)).map(brief),
+            staleBackupHours: defaults.staleBackupHours,
+          }
+        : null,
     })
   })
 
   app.get("/:instanceId/runs", async (c) => {
     const id = c.req.param("instanceId")
-    return c.json(await recentRuns(ctx, id === "self" ? null : id))
+    if (isAdmin(c)) return c.json(await recentRuns(ctx, id === "self" ? null : id))
+    if (id === "self" || !reaches(c.get("reach"), id)) return c.json({ error: "not_found" }, 404)
+    const runs = await recentRuns(ctx, id)
+    return c.json(
+      runs.map((run) => ({
+        ...plainRun(run),
+        proxyFix: undefined,
+        ranOn: undefined,
+        copies: run.copies.map(plainCopy),
+      })),
+    )
   })
 
   app.post("/self/run", async (c) => {
@@ -116,6 +160,7 @@ export function backupRoutes(ctx: Ctx) {
 
   app.post("/:instanceId/run", async (c) => {
     const id = c.req.param("instanceId")
+    if (!reaches(c.get("reach"), id)) return c.json({ error: "not_found" }, 404)
     try {
       const [instance] = await ctx.db.select().from(instances).where(eq(instances.id, id))
       if (!instance) return c.json({ error: "not_found" }, 404)

@@ -7,6 +7,7 @@ import { emailAccount, noEncryption } from "./draft-tests.ts"
 import { type Email, formatDate, panel, plural, render, stats, type Tone, table, tag } from "./email-layout.ts"
 import { activeOnly, can, compareVersions, latestN8nVersion } from "./instances.ts"
 import { openProblemCount, openProblemsByInstance } from "./problem-view.ts"
+import { everything } from "./reach.ts"
 import { telegramPlainText } from "./telegram.ts"
 
 const n = (value: number) => value.toLocaleString("en-US")
@@ -175,8 +176,8 @@ export async function buildReport(
   const since = new Date(when.getTime() - periodMs[period])
   const allInstances = await ctx.db.select().from(instances).where(activeOnly)
   const name = new Map(allInstances.map((i) => [i.id, i.name]))
-  const open = await openProblemsByInstance(ctx, when)
-  const totalOpen = await openProblemCount(ctx, { before: when })
+  const open = await openProblemsByInstance(ctx, everything, when)
+  const totalOpen = await openProblemCount(ctx, { before: when, reach: everything })
   const top = await ctx.db
     .select({ workflow: affectedWorkflows.workflowName, instanceId: affectedWorkflows.instanceId, n: count() })
     .from(failures)

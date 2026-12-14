@@ -1,4 +1,16 @@
-import { Ban, Ellipsis, Link2, Mail, Pencil, Plus, ShieldCheck, UserCheck, UserPlus, UsersRound } from "lucide-react"
+import {
+  Ban,
+  Ellipsis,
+  Link2,
+  Mail,
+  Pencil,
+  Plus,
+  Server,
+  ShieldCheck,
+  UserCheck,
+  UserPlus,
+  UsersRound,
+} from "lucide-react"
 import { useState } from "react"
 import { useConfirm } from "@/components/confirm"
 import { useDiscardGuard } from "@/components/discard-guard"
@@ -7,6 +19,7 @@ import { BusyButton, Copyable, Empty, LoadError, Loading, Page, Panel, PanelHead
 import { StatusTag, Tone, When } from "@/components/status"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -25,6 +38,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ApiError, describeError, useApi, useApiMutation } from "@/lib/api"
 import { loadView } from "@/lib/load-state"
 import { type Role, useMe } from "@/lib/me"
@@ -40,8 +54,11 @@ type User = {
   role: Role
   status: "active" | "invited" | "disabled"
   twoFactor: boolean
+  instances: InstanceAccess
   createdAt: string
 }
+type InstanceAccess = { all: boolean; ids: string[] }
+type InstanceName = { id: string; name: string }
 type Invitee = Pick<User, "id" | "username" | "email">
 type UserList = { users: User[]; canEmail: boolean }
 type Invited = { kind: "mailed" } | { kind: "copy"; link: string }
@@ -49,16 +66,34 @@ type Invited = { kind: "mailed" } | { kind: "copy"; link: string }
 const roleLabels: Record<Role, string> = { admin: "Admin", operator: "Operator", viewer: "Viewer" }
 
 const roleOptions = [
-  { value: "viewer", label: "Viewer", hint: "Reads everything and changes nothing." },
-  { value: "operator", label: "Operator", hint: "Also runs backups, refreshes and problem actions." },
-  { value: "admin", label: "Admin", hint: "Also manages users, settings, agents, workers and restores." },
+  { value: "viewer", label: "Viewer", hint: "Reads its instances and changes nothing." },
+  { value: "operator", label: "Operator", hint: "Also runs backups, refreshes and problem actions on its instances." },
+  {
+    value: "admin",
+    label: "Admin",
+    hint: "Reaches every instance and manages users, settings, agents, workers and restores.",
+  },
 ]
+
+const everyInstance: InstanceAccess = { all: true, ids: [] }
+
+function useInstanceNames() {
+  return useApi<{ instances: InstanceName[] }>("/instances").data?.instances ?? []
+}
+
+function reachText(u: Pick<User, "role" | "instances">, names: InstanceName[]) {
+  if (u.role === "admin" || u.instances.all) return "All"
+  const chosen = names.filter((i) => u.instances.ids.includes(i.id)).map((i) => i.name)
+  if (!chosen.length) return "None"
+  return chosen.length <= 2 ? chosen.join(", ") : `${chosen.length} instances`
+}
 
 type Opened =
   | { kind: "add" }
   | { kind: "invite"; user: User }
   | { kind: "role"; user: User }
   | { kind: "email"; user: User }
+  | { kind: "instances"; user: User }
   | null
 
 export function UsersPage() {
@@ -66,6 +101,7 @@ export function UsersPage() {
   const me = useMe().data
   const view = loadView(list)
   const [opened, open] = useState<Opened>(null)
+  const names = useInstanceNames()
   const close = () => open(null)
   const users = list.data?.users ?? []
   const canEmail = list.data?.canEmail ?? false
@@ -73,7 +109,7 @@ export function UsersPage() {
     <Page
       title="Users"
       live={list}
-      description="Who signs in to n8n-ops and what each may do. Viewers read everything, operators also run backups, refreshes and problem actions, and admins manage everything."
+      description="Who signs in to n8n-ops and what each may do. Viewers read their instances, operators also run backups, refreshes and problem actions on them, and admins manage everything."
       actions={
         <Button variant="primary" onClick={() => open({ kind: "add" })}>
           <Plus /> Add user
@@ -94,6 +130,7 @@ export function UsersPage() {
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Role</TableHead>
+                <TableHead>Instances</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Two-factor</TableHead>
                 <TableHead>Added</TableHead>
@@ -113,6 +150,7 @@ export function UsersPage() {
                     </span>
                   </TableCell>
                   <TableCell>{roleLabels[u.role]}</TableCell>
+                  <TableCell className="whitespace-normal">{reachText(u, names)}</TableCell>
                   <TableCell>
                     <StatusTag kind="user" status={u.status} />
                   </TableCell>
@@ -135,6 +173,7 @@ export function UsersPage() {
       {opened?.kind === "invite" && <InviteDialog user={opened.user} canEmail={canEmail} onClose={close} />}
       {opened?.kind === "role" && <RoleDialog user={opened.user} onClose={close} />}
       {opened?.kind === "email" && <EmailDialog user={opened.user} onClose={close} />}
+      {opened?.kind === "instances" && <InstancesDialog user={opened.user} names={names} onClose={close} />}
     </Page>
   )
 }
@@ -180,6 +219,11 @@ function UserActions({ user: u, self, open }: { user: User; self: boolean; open:
             <ShieldCheck /> Change role
           </DropdownMenuItem>
         )}
+        {u.role !== "admin" && (
+          <DropdownMenuItem onSelect={() => open({ kind: "instances", user: u })}>
+            <Server /> Choose instances
+          </DropdownMenuItem>
+        )}
         {!invited && (
           <DropdownMenuItem onSelect={() => open({ kind: "email", user: u })}>
             <Pencil /> Edit email
@@ -213,20 +257,32 @@ function AddUserDialog({ canEmail, onClose }: { canEmail: boolean; onClose: () =
   const [username, setUsername] = useState("")
   const [email, setEmail] = useState("")
   const [role, setRole] = useState<Role>("viewer")
+  const [reach, setReach] = useState<InstanceAccess>({ all: false, ids: [] })
+  const names = useInstanceNames()
   const [created, setCreated] = useState<Invitee | null>(null)
   const [error, setError] = useState("")
   const [problems, setProblems] = useState<Record<string, string>>({})
-  const add = useApiMutation<{ username: string; email?: string; role: Role }, { id: string }>("POST", USERS, {
+  const add = useApiMutation<
+    { username: string; email?: string; role: Role; instances: InstanceAccess },
+    { id: string }
+  >("POST", USERS, {
     invalidate: [USERS],
     quiet: true,
   })
-  const dirty = !created && (username.trim() !== "" || email.trim() !== "" || role !== "viewer")
+  const dirty =
+    !created &&
+    (username.trim() !== "" || email.trim() !== "" || role !== "viewer" || reach.all || reach.ids.length > 0)
   const guard = useDiscardGuard(dirty, onClose)
   async function submit() {
     setError("")
     setProblems({})
     const typed = email.trim()
-    const body = { username: username.trim(), ...(typed ? { email: typed } : {}), role }
+    const body = {
+      username: username.trim(),
+      ...(typed ? { email: typed } : {}),
+      role,
+      instances: role === "admin" ? everyInstance : reach,
+    }
     try {
       const { id } = await add.mutateAsync(body)
       setCreated({ id, username: body.username, email: typed || null })
@@ -298,6 +354,12 @@ function AddUserDialog({ canEmail, onClose }: { canEmail: boolean; onClose: () =
                 />
                 <FieldDescription>{roleOptions.find((o) => o.value === role)?.hint}</FieldDescription>
               </Field>
+              {role !== "admin" && (
+                <Field>
+                  <FieldLabel>Instances</FieldLabel>
+                  <InstancePicker id="new-user" names={names} value={reach} onChange={setReach} />
+                </Field>
+              )}
               {error && <FieldError>{error}</FieldError>}
             </FieldGroup>
           </form>
@@ -515,6 +577,107 @@ function EmailDialog({ user, onClose }: { user: User; onClose: () => void }) {
             busy={save.isPending}
             busyLabel="Saving…"
             disabled={!changed}
+          >
+            Save
+          </BusyButton>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function InstancePicker({
+  id,
+  names,
+  value,
+  onChange,
+}: {
+  id: string
+  names: InstanceName[]
+  value: InstanceAccess
+  onChange: (value: InstanceAccess) => void
+}) {
+  return (
+    <div className="grid gap-3">
+      <ToggleGroup
+        type="single"
+        segmented
+        aria-label="Instances"
+        value={value.all ? "all" : "chosen"}
+        onValueChange={(v) => v && onChange({ ...value, all: v === "all" })}
+      >
+        <ToggleGroupItem value="chosen">Chosen instances</ToggleGroupItem>
+        <ToggleGroupItem value="all">All instances</ToggleGroupItem>
+      </ToggleGroup>
+      {value.all ? (
+        <p className="text-muted-foreground">Every instance, also the ones added later.</p>
+      ) : names.length === 0 ? (
+        <p className="text-muted-foreground">No instance yet. Add instances first, or choose all instances.</p>
+      ) : (
+        <div className="grid gap-2">
+          {names.map((i) => (
+            <label key={i.id} htmlFor={`${id}-${i.id}`} className="flex min-w-0 cursor-pointer items-center gap-2.5">
+              <Checkbox
+                id={`${id}-${i.id}`}
+                checked={value.ids.includes(i.id)}
+                onCheckedChange={(v) =>
+                  onChange({ ...value, ids: v === true ? [...value.ids, i.id] : value.ids.filter((x) => x !== i.id) })
+                }
+              />
+              <UserText className="min-w-0 truncate font-medium">{i.name}</UserText>
+            </label>
+          ))}
+          {!value.ids.length && <p className="text-muted-foreground">With no instance chosen, they see nothing yet.</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const sameAccess = (a: InstanceAccess, b: InstanceAccess) =>
+  a.all === b.all && (a.all || (a.ids.length === b.ids.length && a.ids.every((id) => b.ids.includes(id))))
+
+function InstancesDialog({ user, names, onClose }: { user: User; names: InstanceName[]; onClose: () => void }) {
+  const [reach, setReach] = useState<InstanceAccess>(user.instances)
+  const [error, setError] = useState("")
+  const save = useApiMutation<InstanceAccess>("PUT", `/users/${user.id}/instances`, {
+    invalidate: [USERS],
+    quiet: true,
+  })
+  const changed = !sameAccess(reach, user.instances)
+  const guard = useDiscardGuard(changed, onClose)
+  async function submit() {
+    setError("")
+    try {
+      await save.mutateAsync(reach.all ? everyInstance : reach)
+      toast.success(`Instances of ${user.username} saved`)
+      void guard.requestClose("saved")
+    } catch (e) {
+      setError(`The instances were not saved: ${describeError(e)}`)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={guard.onOpenChange}>
+      <DialogContent keepOnBackdrop className="md:max-w-[480px]">
+        <DialogHeader icon={Server}>
+          <DialogTitle>Instances of {user.username}</DialogTitle>
+          <DialogDescription>
+            What {user.username} sees and acts on. Taking an instance away signs them out and ends their agent
+            connections.
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup className="gap-3">
+          <InstancePicker id="edit-user" names={names} value={reach} onChange={setReach} />
+          {error && <FieldError>{error}</FieldError>}
+        </FieldGroup>
+        <DialogFooter>
+          <Button onClick={() => void guard.requestClose()}>Cancel</Button>
+          <BusyButton
+            variant="primary"
+            busy={save.isPending}
+            busyLabel="Saving…"
+            disabled={!changed}
+            onClick={() => void submit()}
           >
             Save
           </BusyButton>

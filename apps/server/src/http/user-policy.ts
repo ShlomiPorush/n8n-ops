@@ -7,12 +7,18 @@ export type Need = "admin" | "act" | "read"
 const ID = ":id{[0-9a-fA-F-]{36}}"
 
 export const USER_ROUTES: Record<string, Need> = {
-  "GET /api/access": "read",
-  "GET /api/access/ended": "read",
-  "GET /api/access/:id": "read",
+  "GET /api/access": "admin",
+  "GET /api/access/ended": "admin",
+  "GET /api/access/:id": "admin",
   "POST /api/access/:id/approve": "admin",
   "POST /api/access/:id/deny": "admin",
   "POST /api/access/:id/revoke": "admin",
+
+  "GET /api/account/telegram": "read",
+  "POST /api/account/telegram/link": "read",
+  "POST /api/account/telegram/confirm": "read",
+  "POST /api/account/telegram/decline": "read",
+  "DELETE /api/account/telegram": "read",
 
   "GET /api/admin/keys": "admin",
   "POST /api/admin/keys/backup": "admin",
@@ -110,6 +116,7 @@ export const USER_ROUTES: Record<string, Need> = {
   "POST /api/users/:id/disable": "admin",
   "POST /api/users/:id/enable": "admin",
   "POST /api/users/:id/invite": "admin",
+  "PUT /api/users/:id/instances": "admin",
 
   "GET /api/workers": "admin",
   "GET /api/workers/:id/health": "admin",

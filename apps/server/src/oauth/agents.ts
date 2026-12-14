@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http"
 import { and, eq, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm"
 import { type Ctx, changed } from "../context.ts"
 import type { Db } from "../db/client.ts"
-import { agentConsent, apiTokens, session, user } from "../db/schema.ts"
+import { agentConsent, apiTokens, session, telegramLinkCodes, user, userTelegram } from "../db/schema.ts"
 import { ownerMayUseAgents } from "../http/middleware.ts"
 import { tokenActor } from "../http/types.ts"
 import type { AuditVia } from "../lib/audit.ts"
@@ -128,6 +128,13 @@ export async function endAgentsOf(ctx: Ctx, tx: Tx, userId: string, reason: EndR
   return agents.length
 }
 
+export async function resetIdentityOf(ctx: Ctx, tx: Tx, userId: string, who: Who) {
+  const ended = await endAgentsOf(ctx, tx, userId, "identity", who)
+  await tx.delete(telegramLinkCodes).where(eq(telegramLinkCodes.userId, userId))
+  await tx.delete(userTelegram).where(eq(userTelegram.userId, userId))
+  return ended
+}
+
 export async function endConnectionsOf(ctx: Ctx, tx: Tx, userId: string, reason: EndReason, who: Who) {
   const agents = await endAgentsOf(ctx, tx, userId, reason, who)
   const manual = await tx
@@ -148,7 +155,7 @@ export async function endConnectionsOf(ctx: Ctx, tx: Tx, userId: string, reason:
 export function accountResetHooks(ctx: Ctx) {
   const endOwn = async (actor: string, userId: string, alsoIn?: (tx: Tx) => Promise<void>) => {
     const ended = await ctx.db.transaction(async (tx) => {
-      const count = await endAgentsOf(ctx, tx, userId, "identity", { by: actor, via: "web" })
+      const count = await resetIdentityOf(ctx, tx, userId, { by: actor, via: "web" })
       await alsoIn?.(tx)
       return count
     })

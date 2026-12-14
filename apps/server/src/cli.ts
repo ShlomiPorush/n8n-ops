@@ -8,7 +8,7 @@ import { createDatabase } from "./db/client.ts"
 import { account, session, twoFactor, user } from "./db/schema.ts"
 import { createAudit } from "./lib/audit.ts"
 import { loadOrCreateAppKey } from "./lib/crypto.ts"
-import { endAgentsOf } from "./oauth/agents.ts"
+import { resetIdentityOf } from "./oauth/agents.ts"
 
 const [command, wanted] = process.argv.slice(2)
 if (command !== "reset-password") {
@@ -47,7 +47,7 @@ const password = randomBytes(18).toString("base64url")
 const hash = await (await auth.$context).password.hash(password)
 const agentCtx = { db, audit: createAudit(db), events: new EventEmitter() } as unknown as Ctx
 await db.transaction(async (tx) => {
-  await endAgentsOf(agentCtx, tx, u.id, "identity", { by: "operator", via: "cli" })
+  await resetIdentityOf(agentCtx, tx, u.id, { by: "operator", via: "cli" })
   await tx.update(account).set({ password: hash, updatedAt: new Date() }).where(eq(account.userId, u.id))
   await tx.delete(twoFactor).where(eq(twoFactor.userId, u.id))
   await tx.update(user).set({ twoFactorEnabled: false, updatedAt: new Date() }).where(eq(user.id, u.id))

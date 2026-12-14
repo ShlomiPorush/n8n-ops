@@ -3,6 +3,7 @@ import { createMiddleware } from "hono/factory"
 import type { Ctx } from "../context.ts"
 import { apiTokens, type Role, user } from "../db/schema.ts"
 import { sha256 } from "../lib/crypto.ts"
+import { reachOf } from "../services/reach.ts"
 import { type CheckMode, checkSession } from "../services/session-policy.ts"
 import { addressOf, headerCount, incomingOf, limiter } from "./address.ts"
 import { fromAnotherPage } from "./origin.ts"
@@ -33,6 +34,7 @@ export function requireUser(ctx: Ctx, options: { allowWithoutTotp?: boolean; mod
     if (route.kind === "known" && !allows(role, route.need)) return c.json(forbiddenAnswer, 403)
     c.set("actor", { kind: "user", id: u.id, username, role, twoFactorEnabled, sessionId: result.session.id })
     c.set("session", check.status)
+    c.set("reach", await reachOf(ctx.db, { id: u.id, role }))
     await next()
   })
 }

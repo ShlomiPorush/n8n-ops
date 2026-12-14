@@ -7,10 +7,14 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - **Users and roles.** An admin adds users on the new Users page and gives each one a role: Admin manages everything, Operator also runs backups, problem actions and refreshes, and Viewer only reads. A new user gets an invite link, by email or copied, that works for 72 hours, chooses a password with it, and sets up two-factor at the first sign-in. Users are disabled, never deleted, and n8n-ops always keeps one admin with two-factor. The existing account becomes the first admin, and its API tokens and agent connections stay with it. `reset-password` takes a username when there is more than one user.
+- **Instances per user.** An admin chooses which n8n instances each Operator and Viewer reaches: all of them, including ones added later, or a list. Everything they see and act on is limited to those instances: lists, search, home, counts and backups. A problem that also affects other instances shows only their part, and acting on the whole of it needs every instance it affects. Backups show them their own instances' results and destination names, without where the copies are stored or why a backup failed. Taking an instance away signs the user out.
+- **Link Telegram on the Account page.** Each user opens a link to the n8n-ops bot that works for 10 minutes, presses Start, and confirms the Telegram account on the Account page. A two-factor reset removes the link.
 
 ### Changed
 
 - **Only admins connect agents and create API tokens for now**, and restore, moves and the archive browser are admin only.
+- **The Resolved and Mute buttons on Telegram problem messages work only for a linked user** whose role and instances allow the action. Anyone else gets an answer that says why. After the update, each user links Telegram on the Account page to use them again.
+- **Agent Access is admin only for now.**
 - **Lengthening the session limits signs out the other sessions of every user**, not only the admin's.
 - **Needs downtime.** The database gains users and roles in a way the earlier release cannot run beside: update to this release with the update with downtime in [docs/deploy.md](docs/deploy.md).
 

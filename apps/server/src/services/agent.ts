@@ -7,6 +7,7 @@ import { currentHealth, type HealthNow } from "./collection.ts"
 import { checkFacts } from "./health-history.ts"
 import { activeOnly, effectiveScopes, latestN8nVersion } from "./instances.ts"
 import { problemDetail, problemFailure, problemPage, regroupedView } from "./problem-view.ts"
+import { everything } from "./reach.ts"
 
 export async function agentProblems(
   ctx: Ctx,
@@ -24,16 +25,17 @@ export async function agentProblems(
     q: opts.q,
     limit: Math.min(opts.limit ?? 50, 200),
     order: "recent",
+    reach: everything,
   })
   return items
 }
 
 export async function agentProblem(ctx: Ctx, id: string, affectedWorkflowId?: string) {
-  return (await regroupedView(ctx, id)) ?? problemDetail(ctx, id, affectedWorkflowId)
+  return (await regroupedView(ctx, everything, id)) ?? problemDetail(ctx, everything, id, affectedWorkflowId)
 }
 
 export async function agentFailure(ctx: Ctx, problemId: string, failureId?: string, affectedWorkflowId?: string) {
-  return problemFailure(ctx, problemId, { failure: failureId, workflow: affectedWorkflowId })
+  return problemFailure(ctx, everything, problemId, { failure: failureId, workflow: affectedWorkflowId })
 }
 
 const healthFields = (i: { id: string; health: Health }, now: Map<string, HealthNow>) => {

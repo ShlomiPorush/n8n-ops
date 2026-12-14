@@ -11,6 +11,7 @@ import { likeContains } from "../lib/like.ts"
 import { own } from "../lib/owned-work.ts"
 import { activeWith, can, unsupportedVersion, workflowUrl } from "../services/instances.ts"
 import { exportCredentials, ProxyRefusedError, previewMove, runMove } from "../services/moves.ts"
+import { inReach, reaches } from "../services/reach.ts"
 import { syncWorkflows } from "../services/workflows.ts"
 
 const moveSchema = z.object({ sourceId: z.string().uuid(), targetId: z.string().uuid(), workflowId: z.string().min(1) })
@@ -21,21 +22,23 @@ export function workflowRoutes(ctx: Ctx) {
   app.use("*", requireUser(ctx))
 
   app.get("/", async (c) => {
-    const where: SQL[] = []
+    const reach = c.get("reach")
+    const where: (SQL | undefined)[] = [inReach(workflows.instanceId, reach)]
     const instanceId = c.req.query("instance")
     const q = c.req.query("q")
+    if (instanceId && !z.string().uuid().safeParse(instanceId).success) return c.json({ error: "not_found" }, 404)
     if (instanceId) where.push(eq(workflows.instanceId, instanceId))
     if (q) where.push(ilike(workflows.name, likeContains(q)))
     const rows = await ctx.db
       .select({ w: workflows, instanceName: instances.name, baseUrl: instances.baseUrl })
       .from(workflows)
       .innerJoin(instances, eq(workflows.instanceId, instances.id))
-      .where(where.length ? and(...where) : undefined)
+      .where(and(...where))
       .orderBy(asc(instances.name), asc(workflows.name))
-    const all = await ctx.db.select().from(workflows)
+    const all = await ctx.db.select().from(workflows).where(inReach(workflows.instanceId, reach))
     const byHash = new Map<string, typeof all>()
     for (const w of all) byHash.set(w.structureHash, [...(byHash.get(w.structureHash) ?? []), w])
-    const allInstances = await ctx.db.select().from(instances)
+    const allInstances = await ctx.db.select().from(instances).where(inReach(instances.id, reach))
     const names = new Map(allInstances.map((i) => [i.id, i.name]))
     const duplicateGroups = [...byHash.values()]
       .filter((g) => g.length > 1 && g.some((w) => w.nodeCount > 1))
@@ -80,9 +83,15 @@ export function workflowRoutes(ctx: Ctx) {
 
   app.post("/sync", async (c) => {
     const id = c.req.query("instance")
+    const reach = c.get("reach")
+    if (id !== undefined && (!z.string().uuid().safeParse(id).success || !reaches(reach, id)))
+      return c.json({ error: "not_found" }, 404)
     const targets = id
       ? await ctx.db.select().from(instances).where(eq(instances.id, id))
-      : await ctx.db.select().from(instances).where(activeWith("map"))
+      : await ctx.db
+          .select()
+          .from(instances)
+          .where(and(activeWith("map"), inReach(instances.id, reach)))
     const [one] = targets
     if (id && one && !can(one, "map"))
       return c.json(

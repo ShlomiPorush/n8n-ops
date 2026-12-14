@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "vitest"
 import { createApp } from "../app.ts"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
-import { agentConsent, apiTokens, auditLog, session, twoFactor, user } from "../db/schema.ts"
+import { agentConsent, apiTokens, auditLog, session, twoFactor, user, userTelegram } from "../db/schema.ts"
 import { createAudit } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -252,9 +252,10 @@ async function waitUntil(done: () => Promise<boolean>) {
 }
 
 describe("a two-factor reset from the Account page", () => {
-  it("ends every connection and the other sessions with the change, audited once", async () => {
+  it("ends every connection, the Telegram link and the other sessions with the change, audited once", async () => {
     const s = await setUp()
-    const { access } = await s.connect()
+    const { access, row } = await s.connect()
+    await s.db.insert(userTelegram).values({ userId: row.userId, telegramUserId: 4242, telegramName: "@someone" })
     expect((await s.agents.verify(access, "rest")).ok).toBe(true)
     const res = await s.reset()
     expect(res.status).toBe(200)
@@ -271,6 +272,7 @@ describe("a two-factor reset from the Account page", () => {
     expect(await s.audited("Two-factor reset")).toHaveLength(1)
     expect(await s.audited("All agent connections ended")).toEqual([])
     expect(await s.audited("Agent disconnected")).toHaveLength(1)
+    expect(await s.db.select().from(userTelegram)).toEqual([])
     expect(s.logged).toEqual([])
   })
 

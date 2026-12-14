@@ -95,7 +95,7 @@ type Summary = {
   backupTime: string
   destinations: (Target & { enabled: boolean; isDefault: boolean; where: string })[]
   instances: BackupRow[]
-  self: { lastRun: Run | null; lastOk: Run | null; destinations: Target[]; staleBackupHours: number }
+  self: { lastRun: Run | null; lastOk: Run | null; destinations: Target[]; staleBackupHours: number } | null
 }
 
 const stale = (row: BackupRow) =>
@@ -136,17 +136,21 @@ export function BackupsPage() {
   const rows: BackupRow[] = s
     ? [
         ...instances,
-        {
-          id: "self",
-          name: "n8n-ops database",
-          lastRun: s.self.lastRun,
-          lastOk: s.self.lastOk,
-          destinations: s.self.destinations,
-          backupTime: s.backupTime,
-          staleBackupHours: s.self.staleBackupHours,
-          withSecrets: true,
-          backup: true,
-        },
+        ...(s.self
+          ? [
+              {
+                id: "self",
+                name: "n8n-ops database",
+                lastRun: s.self.lastRun,
+                lastOk: s.self.lastOk,
+                destinations: s.self.destinations,
+                backupTime: s.backupTime,
+                staleBackupHours: s.self.staleBackupHours,
+                withSecrets: true,
+                backup: true,
+              },
+            ]
+          : []),
       ]
     : []
   const late = backedUp.length - okCount
@@ -232,20 +236,22 @@ export function BackupsPage() {
             tone={late || none ? "warn" : undefined}
           />
           <Kpi label="Daily backup time" icon={ClockIcon} value={formatClockAt(s.backupTime, w)} />
-          <Kpi
-            label="Destinations"
-            icon={HardDriveIcon}
-            value={
-              enabled.length ? (
-                <span className="block truncate text-body font-normal" title={enabled.map((d) => d.where).join("\n")}>
-                  {enabled.map((d) => d.name).join(", ")}
-                </span>
-              ) : (
-                <span className="text-body font-normal text-muted-foreground">none on</span>
-              )
-            }
-            to={admin ? "/settings/destinations" : undefined}
-          />
+          {admin && (
+            <Kpi
+              label="Destinations"
+              icon={HardDriveIcon}
+              value={
+                enabled.length ? (
+                  <span className="block truncate text-body font-normal" title={enabled.map((d) => d.where).join("\n")}>
+                    {enabled.map((d) => d.name).join(", ")}
+                  </span>
+                ) : (
+                  <span className="text-body font-normal text-muted-foreground">none on</span>
+                )
+              }
+              to="/settings/destinations"
+            />
+          )}
         </Kpis>
       )}
       {view === "failed" ? (
@@ -259,7 +265,9 @@ export function BackupsPage() {
       ) : (
         <>
           <FilterBar
-            count={s ? `${plural(instances.length, "instance")} and the n8n-ops database` : undefined}
+            count={
+              s ? `${plural(instances.length, "instance")}${s.self ? " and the n8n-ops database" : ""}` : undefined
+            }
             sort={{ control: sort.control, name: "backups" }}
           />
           <Table items={items}>
@@ -566,7 +574,7 @@ function BackupHistory({ id, name }: { id: string; name: string }) {
           </TableBody>
         </Table>
       )}
-      {id === "self" && (
+      {id === "self" && admin && (
         <p className="text-muted-foreground">
           Restore the n8n-ops database with{" "}
           <Copyable value="age -d -i key.txt file.dump.age | pg_restore -d …" label="Copy command" />.

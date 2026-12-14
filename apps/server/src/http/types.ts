@@ -1,5 +1,6 @@
 import type { Ctx } from "../context.ts"
 import type { Role } from "../db/schema.ts"
+import type { Reach } from "../services/reach.ts"
 import type { SessionStatus } from "../services/session-policy.ts"
 
 export type Actor =
@@ -13,7 +14,7 @@ export type Actor =
       manual: boolean
     }
 
-export type Env = { Variables: { actor: Actor; ctx: Ctx; session: SessionStatus } }
+export type Env = { Variables: { actor: Actor; ctx: Ctx; session: SessionStatus; reach: Reach } }
 
 export function actorName(actor: Actor): string {
   return actor.kind === "user" ? actor.username : tokenActor(actor)

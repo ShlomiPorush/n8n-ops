@@ -16,15 +16,19 @@ import {
   listUsers,
   mailReady,
   ROLES,
+  setInstances,
   UserChangeError,
   updateEmail,
   usernameSchema,
 } from "../services/users.ts"
 
+const instancesSchema = z.object({ all: z.boolean(), ids: z.array(z.string().uuid()).max(500) })
+
 const createSchema = z.object({
   username: usernameSchema,
   email: z.preprocess((v) => (v === "" || v === null ? undefined : v), emailSchema.optional()),
   role: z.enum(ROLES),
+  instances: instancesSchema.default({ all: false, ids: [] }),
 })
 const updateSchema = z.object({ email: emailSchema })
 const roleSchema = z.object({ role: z.enum(ROLES) })
@@ -39,6 +43,7 @@ const STATUS: Record<UserChangeError["code"], 400 | 404 | 409> = {
   not_invited: 409,
   no_mail: 409,
   invited: 409,
+  unknown_instance: 409,
 }
 
 export function usersRoutes(ctx: Ctx) {
@@ -89,6 +94,13 @@ export function usersRoutes(ctx: Ctx) {
     const input = await body(c, roleSchema)
     if ("refused" in input) return input.refused
     await changeRole(ctx, c.req.raw, who(c), c.req.param("id"), input.data.role)
+    return c.json({ ok: true })
+  })
+
+  app.put("/:id/instances", async (c) => {
+    const input = await body(c, instancesSchema)
+    if ("refused" in input) return input.refused
+    await setInstances(ctx, c.req.raw, who(c), c.req.param("id"), input.data)
     return c.json({ ok: true })
   })
 

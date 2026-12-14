@@ -82,6 +82,7 @@ test("an admin adds a user and copies an invite link", async () => {
   await dialog.getByLabel("Email").fill(email)
   await dialog.getByRole("button", { name: /^Role:/ }).click()
   await admin.getByRole("option", { name: /^Operator/ }).click()
+  await dialog.getByRole("radio", { name: "All instances" }).click()
   await dialog.getByRole("button", { name: "Add user" }).click()
 
   const invite = admin.getByRole("dialog", { name: `Invite ${name}` })
@@ -94,6 +95,7 @@ test("an admin adds a user and copies an invite link", async () => {
 
   await expect(row(name)).toContainText("Invited")
   await expect(row(name)).toContainText("Operator")
+  await expect(row(name)).toContainText("All")
 })
 
 test("the invited user chooses a password with the link", async () => {
@@ -194,6 +196,34 @@ test("a role change signs the user out, and a viewer cannot refresh", async () =
   await expect(user.getByRole("button", { name: "Refresh now" })).toHaveCount(0)
   await user.goto("/problems")
   await expect(user.getByRole("button", { name: "Mark resolved" })).toHaveCount(0)
+  await user.waitForTimeout(1_000)
+  expect(forbidden).toEqual([])
+})
+
+test("a user limited to one instance is signed out and then sees only that instance", async () => {
+  const all = (await (await admin.request.get("/api/instances")).json()) as {
+    instances: { id: string; name: string }[]
+  }
+  const [kept] = all.instances
+  expect(all.instances.length).toBeGreaterThan(1)
+  if (!kept) throw new Error("no instance")
+  await rowAction(name, "Choose instances")
+  const dialog = admin.getByRole("dialog", { name: `Instances of ${name}` })
+  await dialog.getByRole("radio", { name: "Chosen instances" }).click()
+  await dialog.getByLabel(kept.name, { exact: true }).check()
+  await dialog.getByRole("button", { name: "Save" }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(row(name)).toContainText(kept.name)
+
+  await user.goto("/instances")
+  await expect(user).toHaveURL(/\/login\?.*next=%2Finstances/)
+  await signInAsUser()
+  await user.getByLabel("Two-factor code").fill(await freshTotp(secret))
+  await expect(user).toHaveURL(/\/instances$/)
+  const seen = (await (await user.request.get("/api/instances")).json()) as { instances: { name: string }[] }
+  expect(seen.instances.map((i) => i.name)).toEqual([kept.name])
+  const other = all.instances.find((i) => i.id !== kept.id)
+  expect((await user.request.get(`/api/instances/${other?.id}`)).status()).toBe(404)
   await user.waitForTimeout(1_000)
   expect(forbidden).toEqual([])
 })

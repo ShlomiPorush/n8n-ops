@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { Ctx } from "../context.ts"
+import { everything } from "../services/reach.ts"
 import { type AttentionItem, attention, combine, instanceDetail, worstTone } from "./overview.ts"
 
 const worker = (name: string, at: number): AttentionItem => ({
@@ -93,14 +94,18 @@ describe("Needs attention read from its sources", () => {
       const hung = new Promise<never>((_, reject) => {
         end = () => reject(new Error("ended"))
       })
-      const answer = attention(ctx(errors), { read: { ...read, backups: () => hung }, timeout: 8_000 })
+      const answer = attention(
+        ctx(errors),
+        { admin: true, reach: everything },
+        { read: { ...read, backups: () => hung }, timeout: 8_000 },
+      )
       await vi.advanceTimersByTimeAsync(8_000)
       const a = await answer
       expect(a.failed).toEqual(["backups"])
       expect(a.items.map((i) => i.id)).toEqual(["w1"])
       expect(errors).toHaveLength(1)
       expect(vi.getTimerCount()).toBe(0)
-      const next = attention(ctx(errors), { read, timeout: 8_000 })
+      const next = attention(ctx(errors), { admin: true, reach: everything }, { read, timeout: 8_000 })
       end()
       expect((await next).failed).toEqual([])
     } finally {
@@ -109,7 +114,11 @@ describe("Needs attention read from its sources", () => {
   })
 
   it("names a source that failed as not read", async () => {
-    const a = await attention(ctx([]), { read: { ...read, access: () => Promise.reject(new Error("boom")) } })
+    const a = await attention(
+      ctx([]),
+      { admin: true, reach: everything },
+      { read: { ...read, access: () => Promise.reject(new Error("boom")) } },
+    )
     expect(a.failed).toEqual(["access"])
     expect(a.total).toBe(1)
   })

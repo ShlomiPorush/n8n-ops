@@ -17,10 +17,12 @@ import {
 import {
   applyProblemAction,
   mergeProblems,
+  OutOfReachError,
   resolveProblemId,
   splitAffectedWorkflow,
   undoProblemAction,
 } from "../services/problems.ts"
+import { type Acting, inReach, UsersBusyError } from "../services/reach.ts"
 
 export { parseProblemOrder, problemSortKeys } from "../services/problem-view.ts"
 
@@ -38,7 +40,7 @@ export function problemRoutes(ctx: Ctx) {
       q: c.req.query("q"),
     }
     if (instance && !filter.instanceId) return c.json({ items: [], total: 0 })
-    return c.json(await problemPage(ctx, filter))
+    return c.json(await problemPage(ctx, { ...filter, reach: c.get("reach") }))
   })
 
   app.get("/rows", async (c) => {
@@ -51,7 +53,7 @@ export function problemRoutes(ctx: Ctx) {
     }
     if (instance && !filter.instanceId) return c.json({ items: [], total: 0, sections: noSections() })
     const order = parseProblemOrder(c.req.query("sort"), c.req.query("order"))
-    return c.json(await problemRowsPage(ctx, { ...filter, order }))
+    return c.json(await problemRowsPage(ctx, { ...filter, order, reach: c.get("reach") }))
   })
 
   app.get("/:id", async (c) => {
@@ -59,9 +61,10 @@ export function problemRoutes(ctx: Ctx) {
     const workflow = c.req.query("workflow")
     if (!uuid.safeParse(id).success || (workflow && !uuid.safeParse(workflow).success))
       return c.json({ error: "not_found" }, 404)
-    const regrouped = await regroupedView(ctx, id)
+    const reach = c.get("reach")
+    const regrouped = await regroupedView(ctx, reach, id)
     if (regrouped) return c.json({ error: "regrouped", ...regrouped }, 404)
-    const detail = await problemDetail(ctx, id, workflow)
+    const detail = await problemDetail(ctx, reach, id, workflow)
     return detail ? c.json(detail) : c.json({ error: "not_found" }, 404)
   })
 
@@ -75,9 +78,20 @@ export function problemRoutes(ctx: Ctx) {
       .select({ f: failures })
       .from(failures)
       .innerJoin(affectedWorkflows, eq(failures.affectedWorkflowId, affectedWorkflows.id))
-      .where(and(eq(failures.id, failureId), eq(affectedWorkflows.problemId, resolved.problemId)))
+      .where(
+        and(
+          eq(failures.id, failureId),
+          eq(affectedWorkflows.problemId, resolved.problemId),
+          inReach(failures.instanceId, c.get("reach")),
+        ),
+      )
     return row ? c.json(row.f) : c.json({ error: "not_found" }, 404)
   })
+
+  const actingOf = (c: import("hono").Context<Env>): Acting => {
+    const actor = c.get("actor")
+    return actor.kind === "user" ? { user: actor.id } : c.get("reach")
+  }
 
   const act = (action: ProblemAction, audited: string) => async (c: import("hono").Context<Env>) => {
     const id = c.req.param("id") ?? ""
@@ -85,11 +99,19 @@ export function problemRoutes(ctx: Ctx) {
     if (!uuid.safeParse(id).success || (workflow !== undefined && !uuid.safeParse(workflow).success))
       return c.json({ error: "not_found" }, 404)
     const body = action === "mute" ? await c.req.json().catch(() => ({})) : {}
-    const result = await applyProblemAction(ctx, id, action, {
-      affectedWorkflowId: workflow,
-      muteHours: Number(body?.hours ?? 24),
-      audit: { actor: actorName(c.get("actor")), action: audited, via: "web" },
-    })
+    let result: Awaited<ReturnType<typeof applyProblemAction>>
+    try {
+      result = await applyProblemAction(ctx, id, action, {
+        affectedWorkflowId: workflow,
+        muteHours: Number(body?.hours ?? 24),
+        audit: { actor: actorName(c.get("actor")), action: audited, via: "web" },
+        reach: actingOf(c),
+      })
+    } catch (error) {
+      if (error instanceof OutOfReachError) return c.json({ error: "out_of_reach", message: error.message }, 403)
+      if (error instanceof UsersBusyError) return c.json({ error: "busy", message: error.message }, 409)
+      throw error
+    }
     if (!result) return c.json({ error: "not_found" }, 404)
     const { receipt } = result
     if (!receipt) return c.json({ ok: true, changed: false })
@@ -122,9 +144,17 @@ export function problemRoutes(ctx: Ctx) {
     const receiptId = c.req.param("receipt")
     if (!uuid.safeParse(id).success || !uuid.safeParse(receiptId).success)
       return c.json({ error: "receipt_not_found" }, 404)
-    const result = await undoProblemAction(ctx, id, receiptId, {
-      audit: { actor: actorName(c.get("actor")), action: "Problem action undone", via: "web" },
-    })
+    let result: Awaited<ReturnType<typeof undoProblemAction>>
+    try {
+      result = await undoProblemAction(ctx, id, receiptId, {
+        audit: { actor: actorName(c.get("actor")), action: "Problem action undone", via: "web" },
+        reach: actingOf(c),
+      })
+    } catch (error) {
+      if (error instanceof OutOfReachError) return c.json({ error: "out_of_reach", message: error.message }, 403)
+      if (error instanceof UsersBusyError) return c.json({ error: "busy", message: error.message }, 409)
+      throw error
+    }
     if (!result.ok) return c.json({ error: result.error }, result.error === "receipt_not_found" ? 404 : 409)
     changed(ctx, "problems", "overview")
     return c.json({ ok: true })
@@ -139,8 +169,11 @@ export function problemRoutes(ctx: Ctx) {
     try {
       merged = await mergeProblems(ctx, id, parsed.data.into, {
         audit: { actor: actorName(c.get("actor")), action: "Problems merged", via: "web" },
+        reach: actingOf(c),
       })
     } catch (error) {
+      if (error instanceof OutOfReachError) return c.json({ error: "out_of_reach", message: error.message }, 403)
+      if (error instanceof UsersBusyError) return c.json({ error: "busy", message: error.message }, 409)
       return c.json({ error: "invalid", issues: [{ path: ["into"], message: (error as Error).message }] }, 400)
     }
     changed(ctx, "problems", "overview")
@@ -155,8 +188,11 @@ export function problemRoutes(ctx: Ctx) {
     try {
       split = await splitAffectedWorkflow(ctx, id, workflow, {
         audit: { actor: actorName(c.get("actor")), action: "Problem split", via: "web" },
+        reach: actingOf(c),
       })
     } catch (error) {
+      if (error instanceof UsersBusyError) return c.json({ error: "busy", message: error.message }, 409)
+      if (error instanceof OutOfReachError) return c.json({ error: "out_of_reach", message: error.message }, 403)
       return c.json({ error: "invalid", issues: [{ path: ["workflowId"], message: (error as Error).message }] }, 400)
     }
     if (!split) return c.json({ error: "not_found" }, 404)

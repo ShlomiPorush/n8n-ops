@@ -66,7 +66,6 @@ import { loadsByScrolling } from "@/lib/access-history"
 import { ApiError, useApi, useApiMutation } from "@/lib/api"
 import { addEntries } from "@/lib/entries"
 import { loadView } from "@/lib/load-state"
-import { useRights } from "@/lib/me"
 import { counts, n, plural } from "@/lib/numbers"
 import { formatTime, useTimeFormat } from "@/lib/time"
 import { useAccessHistory } from "@/lib/use-access-history"
@@ -122,12 +121,12 @@ type AccessDetail = AccessRow & {
     refused: string | null
     change: boolean
   }[]
+  canDecide: boolean
   editor?: EditorChoices
 }
 
 export function AccessPage() {
   const { id } = useParams()
-  const { admin } = useRights()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const view = params.get("view") === "all" ? "all" : "open"
@@ -172,13 +171,11 @@ export function AccessPage() {
         title="Agent Access"
         live={rows}
         actions={
-          admin && (
-            <Button asChild>
-              <Link to="/agents">
-                <Plug /> Connected Agents
-              </Link>
-            </Button>
-          )
+          <Button asChild>
+            <Link to="/agents">
+              <Plug /> Connected Agents
+            </Link>
+          </Button>
         }
         description={
           rows.data
@@ -396,11 +393,9 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
   const label = instanceLabel(r.instances)
   const granted = grantedNames(r.instances)
   const agent = r.token
-  const { admin } = useRights()
-  const editing = admin && r.status === "pending" && r.editor !== undefined
+  const editing = r.canDecide && r.status === "pending" && r.editor !== undefined
   const editor = useApprovalEdit(r)
-  const settings = useApi<{ maxMinutes?: number }>(editing ? "/settings/access" : null)
-  const maxMinutes = settings.data?.maxMinutes
+  const maxMinutes = r.editor?.maxMinutes
   const approve = useApiMutation<ApproveBody>("POST", `/access/${id}/approve`, {
     invalidate,
     success: () => `Access approved for ${agent} on ${label}`,
@@ -486,7 +481,7 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
         </p>
         {r.status === "pending" && <Notified r={r} />}
         <div className="flex flex-wrap items-center gap-2">
-          {admin && r.status === "pending" && (
+          {r.canDecide && r.status === "pending" && (
             <>
               <BusyButton
                 variant="primary"
@@ -524,7 +519,7 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
               )}
             </>
           )}
-          {admin && r.status === "approved" && (
+          {r.canDecide && r.status === "approved" && (
             <BusyButton
               variant="danger"
               icon={Ban}
@@ -970,14 +965,7 @@ function Notified({ r }: { r: AccessRow }) {
   const sent = [r.telegramMessageId !== null && "Telegram", r.emailSentAt && "email"].filter(Boolean)
   return (
     <p className="text-muted-foreground">
-      {sent.length ? (
-        `Sent to ${sent.join(" and ")}.`
-      ) : (
-        <>
-          Not sent anywhere yet. Turn on requests for Telegram or email, and check the default channels, in Settings →
-          Agent Access.
-        </>
-      )}
+      {sent.length ? `Sent to ${sent.join(" and ")}.` : "Not sent anywhere yet."}
       {r.notifyError && <span className="block font-semibold text-fail">Last attempt failed: {r.notifyError}</span>}
     </p>
   )

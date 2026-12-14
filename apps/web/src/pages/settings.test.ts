@@ -49,7 +49,6 @@ describe("Settings fields", () => {
     expect(fieldProblem("alerts", field("alerts", "retryMin"), "99", { retryMin: { min: 1, max: 60 } })).toBe(
       "use a whole number from 1 to 60",
     )
-    expect(fieldProblem("access", field("access", "telegramApprovers"), ["@ops_lead", "123"])).toBeNull()
     expect(fieldProblem("access", field("access", "defaultNotify"), [])).toBe(
       "choose at least one of Telegram and Email",
     )

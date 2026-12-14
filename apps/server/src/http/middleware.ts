@@ -55,7 +55,7 @@ type Owner = { role?: string | null; banned?: boolean | null; twoFactorEnabled?:
 
 export const ownerMayUseAgents = (owner: Owner) => !owner.banned && owner.twoFactorEnabled === true
 
-export const roleMayRequestAccess = (role: Role) => role === "admin"
+export const roleMayRequestAccess = (role: Role) => allows(role, "act")
 
 export const ownerMayRequestAccess = (owner: Owner) => ownerMayUseAgents(owner) && roleMayRequestAccess(roleOf(owner))
 

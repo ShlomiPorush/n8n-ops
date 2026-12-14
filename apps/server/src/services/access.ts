@@ -1,5 +1,6 @@
 import { type AccessChannel, accessChannels } from "@n8n-ops/shared"
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, notInArray, or, type SQL, sql } from "drizzle-orm"
+import { LOGIN_DOMAIN } from "../auth/auth.ts"
 import { type Ctx, changed } from "../context.ts"
 import {
   type AccessDropReason,
@@ -11,6 +12,7 @@ import {
   instances,
   oauthStore,
   user,
+  userTelegram,
   workflows,
 } from "../db/schema.ts"
 import { ownerMayRequestAccess, roleOf } from "../http/middleware.ts"
@@ -29,7 +31,7 @@ import { type FetchLike, N8nClient } from "../n8n/client.ts"
 import { availableChannels, channelsFor } from "./access-channels.ts"
 import { can, effectiveScopes, type Instance, unsupportedVersion } from "./instances.ts"
 import { retrying } from "./problems.ts"
-import { reaches, reachOf } from "./reach.ts"
+import { type Acting, type Reach, reaches, reachesAll, reachNow, reachOf, UsersBusyError } from "./reach.ts"
 
 export class AccessError extends Error {
   constructor(
@@ -208,7 +210,7 @@ async function eachAtMost<T>(items: T[], limit: number, work: (item: T) => Promi
 
 const requesting = new Set<string>()
 
-export async function requestAccess(ctx: Ctx, tokenId: string, input: AccessRequestInput) {
+export async function requestAccess(ctx: Ctx, tokenId: string, input: AccessRequestInput, reach: Reach) {
   if (requesting.has(tokenId))
     throw new AccessError(
       "request_in_progress",
@@ -216,7 +218,7 @@ export async function requestAccess(ctx: Ctx, tokenId: string, input: AccessRequ
     )
   requesting.add(tokenId)
   try {
-    return await requestAccessNow(ctx, tokenId, input)
+    return await requestAccessNow(ctx, tokenId, input, reach)
   } finally {
     requesting.delete(tokenId)
   }
@@ -228,7 +230,7 @@ const notAllowed = () =>
     "This agent may not request access to n8n instances. Ask a person to allow it in n8n-ops.",
   )
 
-async function requestAccessNow(ctx: Ctx, tokenId: string, input: AccessRequestInput, fetchImpl = fetch) {
+async function requestAccessNow(ctx: Ctx, tokenId: string, input: AccessRequestInput, reach: Reach, fetchImpl = fetch) {
   const started = Date.now()
   const [token] = await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, tokenId))
   if (!token?.canRequestAccess || token.revokedAt) throw notAllowed()
@@ -241,7 +243,8 @@ async function requestAccessNow(ctx: Ctx, tokenId: string, input: AccessRequestI
   )
   for (const item of input.instances) {
     const instance = find(item.instance)
-    if (!instance) throw new AccessError("unknown_instance", `There is no instance named "${item.instance}".`)
+    if (!instance || !reaches(reach, instance.id))
+      throw new AccessError("unknown_instance", `There is no instance named "${item.instance}".`)
     if (asked.some((a) => a.instance.id === instance.id))
       throw new AccessError("duplicate_instance", `${instance.name} is named more than once; name each instance once.`)
     if (!instance.agentAccess.enabled || !openToAgents(instance))
@@ -279,7 +282,14 @@ async function requestAccessNow(ctx: Ctx, tokenId: string, input: AccessRequestI
   if (failed[0]) throw failed[0]
 
   const notifyChoice = input.notify?.length ? accessChannels.filter((c) => input.notify?.includes(c)) : null
-  const notify = channelsFor(notifyChoice, defaultNotify, await availableChannels(ctx))
+  const notify = channelsFor(
+    notifyChoice,
+    defaultNotify,
+    await reachableChannels(
+      ctx,
+      asked.map((a) => a.instance.id),
+    ),
+  )
 
   const namesWithin = Math.min(NAMES_WITHIN_MS, REQUEST_WITHIN_MS - 1_000 - (Date.now() - started))
   const named = await Promise.all(
@@ -300,6 +310,13 @@ async function requestAccessNow(ctx: Ctx, tokenId: string, input: AccessRequestI
       await within()
       const [held] = await tx.select().from(apiTokens).where(eq(apiTokens.id, tokenId)).for("update")
       if (!held?.canRequestAccess || held.revokedAt) throw notAllowed()
+      if (
+        !reachesAll(
+          await reachNow(tx, { user: held.userId }),
+          asked.map((a) => a.instance.id),
+        )
+      )
+        throw notAllowed()
       await within()
       const [pending] = await tx
         .select({ n: count() })
@@ -369,7 +386,7 @@ async function requestAccessNow(ctx: Ctx, tokenId: string, input: AccessRequestI
       return created
     })
     .catch((e) => {
-      throw timedOut(e) ? busy() : e
+      throw timedOut(e) || e instanceof UsersBusyError ? busy() : e
     })
   changed(ctx, "access", "overview")
   ctx.events.emit("access-requested", row.id)
@@ -421,6 +438,86 @@ export function differsFromAsked(
 }
 
 type Decider = { by: string; via: AuditVia }
+export type Deciding = Decider & { acting: Acting }
+export type Viewer = { userId: string; act: Reach }
+
+export const mayDecide = (allowed: Reach, ids: (string | null)[]) =>
+  allowed === null || (ids.length > 0 && ids.every((id) => id !== null && allowed.includes(id)))
+
+export const NOT_YOURS = "You may not decide this request: it names an instance you cannot act on. Ask an admin."
+
+async function mustDecide(tx: Tx, who: Deciding, ids: (string | null)[]) {
+  if (!mayDecide(await reachNow(tx, who.acting), ids)) throw new AccessError("not_yours", NOT_YOURS)
+}
+
+export function mayDecideNow(ctx: Ctx, id: string, acting: Acting, more: string[] = []) {
+  return ctx.db.transaction(async (tx) => {
+    const ids = ((await instancesOf(tx, [id])).get(id) ?? []).map((c) => c.instanceId)
+    return mayDecide(await reachNow(tx, acting), [...ids, ...more])
+  })
+}
+
+async function deciders(db: Reader) {
+  const people = await db
+    .select({ id: user.id, email: user.email, role: user.role, linked: userTelegram.userId })
+    .from(user)
+    .leftJoin(userTelegram, eq(userTelegram.userId, user.id))
+    .where(
+      and(
+        eq(user.twoFactorEnabled, true),
+        or(isNull(user.banned), eq(user.banned, false)),
+        inArray(user.role, ["admin", "operator"]),
+      ),
+    )
+  return Promise.all(
+    people.map(async (p) => ({
+      email: p.email.endsWith(`@${LOGIN_DOMAIN}`) ? null : p.email,
+      linked: p.linked !== null,
+      reach: await reachOf(db, { id: p.id, role: roleOf(p) }),
+    })),
+  )
+}
+
+export async function approverEmails(db: Db | Tx, ids: (string | null)[]) {
+  return (await deciders(db)).flatMap((p) => (p.email && mayDecide(p.reach, ids) ? [p.email] : []))
+}
+
+export async function reachableChannels(ctx: Ctx, ids: (string | null)[]) {
+  const available = await availableChannels(ctx)
+  if (!available.includes("email") || (await approverEmails(ctx.db, ids)).length) return available
+  return available.filter((c) => c !== "email")
+}
+
+export async function unheardCount(
+  ctx: Ctx,
+  requests: { ids: (string | null)[]; choice: readonly AccessChannel[] | null }[],
+) {
+  if (!requests.length) return 0
+  const available = await availableChannels(ctx)
+  if (!available.length) return 0
+  const { defaultNotify } = await ctx.settings.get("access")
+  const people = await deciders(ctx.db)
+  return requests.filter(({ ids, choice }) => {
+    const hears = (c: AccessChannel) =>
+      people.some((p) => (c === "email" ? p.email : p.linked) && mayDecide(p.reach, ids))
+    const reachable = available.filter((c) => c !== "email" || hears("email"))
+    return !channelsFor(choice, defaultNotify, reachable).some(hears)
+  }).length
+}
+
+export function visibleTo(viewer: Viewer): SQL | undefined {
+  if (viewer.act === null) return undefined
+  const owned = sql`${accessRequests.tokenId} in (select ${apiTokens.id} from ${apiTokens} where ${apiTokens.userId} = ${viewer.userId})`
+  if (!viewer.act.length) return owned
+  const ids = sql.join(
+    viewer.act.map((id) => sql`${id}`),
+    sql`, `,
+  )
+  return or(
+    owned,
+    sql`not exists (select 1 from ${accessRequestInstances} where ${accessRequestInstances.requestId} = ${accessRequests.id} and (${accessRequestInstances.instanceId} is null or ${accessRequestInstances.instanceId} not in (${ids})))`,
+  )
+}
 
 const messageOutdated = { telegramClosedAt: null }
 
@@ -464,7 +561,7 @@ function checkEdit(edit: ApprovalEdit) {
 export async function approveAccess(
   ctx: Ctx,
   id: string,
-  who: Decider,
+  who: Deciding,
   { revision, edit }: { revision: number; edit?: ApprovalEdit },
 ) {
   if (edit) checkEdit(edit)
@@ -473,6 +570,16 @@ export async function approveAccess(
   if (minutesWanted !== undefined && (minutesWanted < 1 || minutesWanted > maxMinutes))
     throw new AccessError("too_long", `Grant 1 to ${maxMinutes} minutes.`)
 
+  if (
+    edit &&
+    !(await mayDecideNow(
+      ctx,
+      id,
+      who.acting,
+      edit.instances.map((i) => i.instanceId),
+    ))
+  )
+    throw new AccessError("not_yours", NOT_YOURS)
   const before = await instancesOf(ctx.db, [id])
   const extraNames = new Map<string, Record<string, string>>()
   if (edit) {
@@ -493,6 +600,11 @@ export async function approveAccess(
   const updated = await ctx.db.transaction(async (tx) => {
     const [row] = await tx.select().from(accessRequests).where(eq(accessRequests.id, id)).for("update")
     if (!row) throw new AccessError("not_found", "There is no such request.")
+    const children = (await instancesOf(tx, [id])).get(id) ?? []
+    await mustDecide(tx, who, [
+      ...children.map((c) => c.instanceId),
+      ...(edit?.instances.map((i) => i.instanceId) ?? []),
+    ])
     if (row.status !== "pending") throw new AccessError("already_decided", `The request is already ${row.status}.`)
     if (row.decideBy < new Date()) throw new AccessError("already_decided", "The request expired before a decision.")
     if (row.revision !== revision)
@@ -500,7 +612,6 @@ export async function approveAccess(
         "request_changed",
         "The request was changed since you looked at it. Look at it again, then decide.",
       )
-    const children = (await instancesOf(tx, [id])).get(id) ?? []
 
     const targets: Target[] = edit
       ? edit.instances.map((i) => {
@@ -566,6 +677,15 @@ export async function approveAccess(
         decided.some((d) => d.droppedReason)
           ? "None of the instances can be granted any more: they were closed to agents, deleted, or allow none of the scopes. Deny the request."
           : "Include at least one instance to approve.",
+      )
+
+    const [owner] = await tx.select({ userId: apiTokens.userId }).from(apiTokens).where(eq(apiTokens.id, row.tokenId))
+    const ownerReach = owner ? await reachNow(tx, { user: owner.userId }) : []
+    const lost = granted.filter((g) => !reaches(ownerReach, g.instanceId))
+    if (lost.length)
+      throw new AccessError(
+        "owner_out_of_reach",
+        `The agent's owner may no longer use ${lost.map((g) => g.instance?.name ?? g.instanceName).join(", ")}. Leave it out, or deny the request.`,
       )
 
     const minutes = minutesWanted ?? row.minutes
@@ -653,7 +773,7 @@ export async function approveAccess(
 
 export type DraftChange = { position: number; included: boolean } | { minutes: number }
 
-export async function editDraft(ctx: Ctx, id: string, revision: number, change: DraftChange) {
+export async function editDraft(ctx: Ctx, id: string, revision: number, change: DraftChange, who: Deciding) {
   const { maxMinutes } = await ctx.settings.get("access")
   if ("minutes" in change && (change.minutes < 1 || change.minutes > maxMinutes))
     throw new AccessError("too_long", `Grant 1 to ${maxMinutes} minutes.`)
@@ -674,6 +794,11 @@ export async function editDraft(ctx: Ctx, id: string, revision: number, change: 
       )
       .returning()
     if (!row) throw new AccessError("request_changed", "The request changed meanwhile; check the message again.")
+    await mustDecide(
+      tx,
+      who,
+      ((await instancesOf(tx, [id])).get(id) ?? []).map((c) => c.instanceId),
+    )
     if ("position" in change) {
       const [child] = await tx
         .update(accessRequestInstances)
@@ -688,10 +813,15 @@ export async function editDraft(ctx: Ctx, id: string, revision: number, change: 
   return edited
 }
 
-export async function denyAccess(ctx: Ctx, id: string, who: Decider) {
+export async function denyAccess(ctx: Ctx, id: string, who: Deciding) {
   const updated = await ctx.db.transaction(async (tx) => {
     const [row] = await tx.select().from(accessRequests).where(eq(accessRequests.id, id)).for("update")
     if (!row) throw new AccessError("not_found", "There is no such request.")
+    await mustDecide(
+      tx,
+      who,
+      ((await instancesOf(tx, [id])).get(id) ?? []).map((c) => c.instanceId),
+    )
     if (row.status !== "pending") throw new AccessError("already_decided", `The request is already ${row.status}.`)
     if (row.decideBy < new Date()) throw new AccessError("already_decided", "The request expired before a decision.")
     const [denied] = await tx
@@ -707,8 +837,14 @@ export async function denyAccess(ctx: Ctx, id: string, who: Decider) {
   return updated
 }
 
-export async function revokeAccess(ctx: Ctx, id: string, who: Decider) {
+export async function revokeAccess(ctx: Ctx, id: string, who: Deciding) {
   const updated = await ctx.db.transaction(async (tx) => {
+    await tx.select({ id: accessRequests.id }).from(accessRequests).where(eq(accessRequests.id, id)).for("update")
+    await mustDecide(
+      tx,
+      who,
+      ((await instancesOf(tx, [id])).get(id) ?? []).map((c) => c.instanceId),
+    )
     const row = await revokeIn(ctx, tx, id, who)
     if (!row) throw new AccessError("not_active", "The request is not pending or active.")
     return row
@@ -1149,25 +1285,30 @@ function publicInstance(c: AccessInstanceRow, current: Map<string, string>) {
   }
 }
 
-export async function listAccess(ctx: Ctx) {
+export function listAccess(ctx: Ctx, viewer: Viewer) {
   const live = ["pending", "approved"] as const
   const newest = [desc(accessRequests.requestedAt), desc(accessRequests.id)]
-  const ended = ctx.db
-    .select({ id: accessRequests.id })
-    .from(accessRequests)
-    .where(notInArray(accessRequests.status, [...live]))
-    .orderBy(...newest)
-    .limit(MAX_ENDED_LISTED)
-  const rows = await ctx.db
-    .select({ r: accessRequests, tokenName: apiTokens.name })
-    .from(accessRequests)
-    .innerJoin(apiTokens, eq(accessRequests.tokenId, apiTokens.id))
-    .where(or(inArray(accessRequests.status, [...live]), inArray(accessRequests.id, ended)))
-    .orderBy(...newest)
-  return listed(ctx, rows)
+  return ctx.db.transaction(
+    async (tx) => {
+      const ended = tx
+        .select({ id: accessRequests.id })
+        .from(accessRequests)
+        .where(and(notInArray(accessRequests.status, [...live]), visibleTo(viewer)))
+        .orderBy(...newest)
+        .limit(MAX_ENDED_LISTED)
+      const rows = await tx
+        .select({ r: accessRequests, tokenName: apiTokens.name })
+        .from(accessRequests)
+        .innerJoin(apiTokens, eq(accessRequests.tokenId, apiTokens.id))
+        .where(and(or(inArray(accessRequests.status, [...live]), inArray(accessRequests.id, ended)), visibleTo(viewer)))
+        .orderBy(...newest)
+      return listed(tx, rows)
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  )
 }
 
-export async function listEndedAccess(ctx: Ctx, before?: string) {
+export async function listEndedAccess(ctx: Ctx, viewer: Viewer, before?: string) {
   const live = ["pending", "approved"] as const
   const rows = await ctx.db
     .select({ r: accessRequests, tokenName: apiTokens.name })
@@ -1176,6 +1317,7 @@ export async function listEndedAccess(ctx: Ctx, before?: string) {
     .where(
       and(
         notInArray(accessRequests.status, [...live]),
+        visibleTo(viewer),
         before
           ? sql`(${accessRequests.requestedAt}, ${accessRequests.id}) < ${ctx.db
               .select({ at: accessRequests.requestedAt, id: accessRequests.id })
@@ -1188,18 +1330,18 @@ export async function listEndedAccess(ctx: Ctx, before?: string) {
     .limit(MAX_ENDED_LISTED + 1)
   const page = rows.slice(0, MAX_ENDED_LISTED)
   return {
-    requests: await listed(ctx, page),
+    requests: await listed(ctx.db, page),
     next: rows.length > MAX_ENDED_LISTED ? (page.at(-1)?.r.id ?? null) : null,
   }
 }
 
-async function listed(ctx: Ctx, rows: { r: typeof accessRequests.$inferSelect; tokenName: string }[]) {
+async function listed(db: Reader, rows: { r: typeof accessRequests.$inferSelect; tokenName: string }[]) {
   const children = await instancesOf(
-    ctx.db,
+    db,
     rows.map((x) => x.r.id),
   )
   const current = await currentNames(
-    ctx.db,
+    db,
     [...children.values()].flat().flatMap((c) => (c.instanceId ? [c.instanceId] : [])),
   )
   return rows.map(({ r, tokenName }) => {
@@ -1213,14 +1355,14 @@ async function listed(ctx: Ctx, rows: { r: typeof accessRequests.$inferSelect; t
   })
 }
 
-export async function getAccess(ctx: Ctx, id: string) {
+export async function getAccess(ctx: Ctx, id: string, viewer: Viewer) {
   const read = await ctx.db.transaction(
     async (tx) => {
       const [row] = await tx
         .select({ r: accessRequests, tokenName: apiTokens.name })
         .from(accessRequests)
         .innerJoin(apiTokens, eq(accessRequests.tokenId, apiTokens.id))
-        .where(eq(accessRequests.id, id))
+        .where(and(eq(accessRequests.id, id), visibleTo(viewer)))
       if (!row) return null
       const children = (await instancesOf(tx, [id])).get(id) ?? []
       const newest = [desc(accessCalls.at), desc(accessCalls.id)]
@@ -1267,20 +1409,25 @@ export async function getAccess(ctx: Ctx, id: string) {
       return { ...shown, workflowNames }
     }),
   )
+  const canDecide = mayDecide(
+    viewer.act,
+    children.map((c) => c.instanceId),
+  )
   const pending = row.r.status === "pending" && row.r.decideBy > new Date()
-  const editor = pending ? await editorChoices(ctx, list) : undefined
+  const editor = pending && canDecide ? await editorChoices(ctx, list, viewer.act) : undefined
   const callNames = new Map(list.flatMap((c) => (c.instanceId ? [[c.instanceId, c.name]] : [])))
   return {
     ...publicFields(row.r),
     instances: list,
     changed: differsFromAsked(row.r, children),
     token: row.tokenName,
+    canDecide,
     calls: calls.map((c) => ({ ...c, instance: c.instanceId ? (callNames.get(c.instanceId) ?? null) : null })),
     ...(editor ? { editor } : {}),
   }
 }
 
-async function editorChoices(ctx: Ctx, list: { instanceId: string | null }[]) {
+async function editorChoices(ctx: Ctx, list: { instanceId: string | null }[], act: Reach) {
   const all = await ctx.db.select().from(instances).orderBy(asc(instances.name))
   const open = all.filter((i) => i.agentAccess.enabled && openToAgents(i))
   const onRequest = new Set(list.flatMap((c) => (c.instanceId ? [c.instanceId] : [])))
@@ -1289,8 +1436,9 @@ async function editorChoices(ctx: Ctx, list: { instanceId: string | null }[]) {
   )
   return {
     grantable,
+    maxMinutes: (await ctx.settings.get("access")).maxMinutes,
     others: open
-      .filter((i) => !onRequest.has(i.id))
+      .filter((i) => !onRequest.has(i.id) && reaches(act, i.id))
       .map((i) => ({ instanceId: i.id, name: i.name, scopes: grantableScopes(i) })),
   }
 }

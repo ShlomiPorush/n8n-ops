@@ -11,7 +11,7 @@ vi.mock("../services/session-policy.ts", async (importOriginal) => ({
 const asked = vi.hoisted(() => ({ cursors: [] as unknown[] }))
 vi.mock("../services/access.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/access.ts")>()),
-  listEndedAccess: async (_ctx: unknown, before?: unknown) => {
+  listEndedAccess: async (_ctx: unknown, _viewer: unknown, before?: unknown) => {
     asked.cursors.push(before)
     return { requests: [], next: null }
   },

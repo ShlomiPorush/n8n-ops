@@ -13,8 +13,9 @@ import {
 } from "../db/schema.ts"
 import { requireUser } from "../http/middleware.ts"
 import type { Env } from "../http/types.ts"
+import { allows } from "../http/user-policy.ts"
 import { oneAtATime } from "../lib/one-at-a-time.ts"
-import { instancesOf } from "../services/access.ts"
+import { instancesOf, mayDecide, unheardCount, type Viewer, visibleTo } from "../services/access.ts"
 import { currentHealth, WORKER_ONLINE_MS } from "../services/collection.ts"
 import { activeOnly, activeWith, can } from "../services/instances.ts"
 import { openProblemCount, problemItems } from "../services/problem-view.ts"
@@ -50,7 +51,17 @@ export type AttentionItem = { tone: Tone } & (
   | { kind: "instance"; id: string; name: string; health: string; detail: string; at: Date | null }
   | { kind: "backup"; id: string; name: string; detail: string; running: boolean; at: Date | null }
   | { kind: "worker"; id: string; name: string; at: Date | null }
-  | { kind: "access"; id: string; name: string; agent: string; detail: string; at: Date | null; revision: number }
+  | {
+      kind: "access"
+      id: string
+      name: string
+      agent: string
+      detail: string
+      at: Date | null
+      revision: number
+      canDecide: boolean
+    }
+  | { kind: "approvers"; id: string; name: string; detail: string; at: null }
 )
 
 export type UncheckedItem = {
@@ -136,22 +147,44 @@ export function backupItem(
   }
 }
 
-export type Scope = { admin: boolean; reach: Reach }
+export type Scope = { admin: boolean; reach: Reach; viewer: Viewer }
+
+const waitingFor = (viewer: Viewer) =>
+  and(eq(accessRequests.status, "pending"), gt(accessRequests.decideBy, new Date()), visibleTo(viewer))
 
 async function accessPart(ctx: Ctx, scope: Scope): Promise<Part> {
-  if (!scope.admin) return listed([])
   const waiting = await ctx.db
     .select({ r: accessRequests, tokenName: apiTokens.name })
     .from(accessRequests)
     .innerJoin(apiTokens, eq(accessRequests.tokenId, apiTokens.id))
-    .where(and(eq(accessRequests.status, "pending"), gt(accessRequests.decideBy, new Date())))
+    .where(waitingFor(scope.viewer))
     .orderBy(desc(accessRequests.requestedAt))
   const children = await instancesOf(
     ctx.db,
     waiting.map((w) => w.r.id),
   )
-  return listed(
-    waiting.map(({ r, tokenName }) => {
+  const idsOf = (id: string) => (children.get(id) ?? []).map((c) => c.instanceId)
+  const unheard = scope.admin
+    ? await unheardCount(
+        ctx,
+        waiting.map((w) => ({ ids: idsOf(w.r.id), choice: w.r.notifyChoice })),
+      )
+    : 0
+  const warning: AttentionItem[] = unheard
+    ? [
+        {
+          kind: "approvers",
+          tone: "warn",
+          id: "approvers",
+          name: "Agent Access",
+          detail: `Nobody who may decide ${unheard === 1 ? "a waiting request" : `${unheard} waiting requests`} gets it by email or Telegram. Set a real email on a user who may decide, or have them link Telegram on the Account page.`,
+          at: null,
+        },
+      ]
+    : []
+  return listed([
+    ...warning,
+    ...waiting.map(({ r, tokenName }) => {
       const asked = (children.get(r.id) ?? []).filter((c) => c.requestedScopes !== null)
       const first = asked[0]?.instanceName ?? "?"
       return {
@@ -163,9 +196,10 @@ async function accessPart(ctx: Ctx, scope: Scope): Promise<Part> {
         detail: `${tokenName} asks for access: ${r.reason}`,
         at: r.requestedAt,
         revision: r.revision,
-      }
+        canDecide: mayDecide(scope.viewer.act, idsOf(r.id)),
+      } as const
     }),
-  )
+  ])
 }
 
 async function problemsPart(ctx: Ctx, scope: Scope): Promise<Part> {
@@ -423,11 +457,16 @@ export function overviewRoutes(ctx: Ctx) {
 
   const scopeOf = (c: Context<Env>): Scope => {
     const actor = c.get("actor")
-    return { admin: actor.kind === "user" && actor.role === "admin", reach: c.get("reach") }
+    const reach = c.get("reach")
+    return {
+      admin: actor.kind === "user" && actor.role === "admin",
+      reach,
+      viewer: { userId: actor.id, act: actor.kind === "user" && allows(actor.role, "act") ? reach : [] },
+    }
   }
 
   app.get("/summary", async (c) => {
-    const { admin, reach } = scopeOf(c)
+    const { admin, reach, viewer } = scopeOf(c)
     const onlineSince = new Date(Date.now() - WORKER_ONLINE_MS)
     const [open, [total], [online], [pendingAccess]] = await Promise.all([
       openProblemCount(ctx, { reach }),
@@ -436,14 +475,11 @@ export function overviewRoutes(ctx: Ctx) {
         .select({ n: count() })
         .from(workers)
         .where(and(isNull(workers.revokedAt), gt(workers.lastSeenAt, onlineSince))),
-      ctx.db
-        .select({ n: count() })
-        .from(accessRequests)
-        .where(and(eq(accessRequests.status, "pending"), gt(accessRequests.decideBy, new Date()))),
+      ctx.db.select({ n: count() }).from(accessRequests).where(waitingFor(viewer)),
     ])
     return c.json({
       openProblems: open,
-      pendingAccess: admin ? (pendingAccess?.n ?? 0) : 0,
+      pendingAccess: pendingAccess?.n ?? 0,
       workers: admin ? { online: online?.n ?? 0, total: total?.n ?? 0 } : { online: 0, total: 0 },
       version: ctx.version,
     })

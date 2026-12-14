@@ -96,7 +96,7 @@ describe("Needs attention read from its sources", () => {
       })
       const answer = attention(
         ctx(errors),
-        { admin: true, reach: everything },
+        { admin: true, reach: everything, viewer: { userId: "", act: everything } },
         { read: { ...read, backups: () => hung }, timeout: 8_000 },
       )
       await vi.advanceTimersByTimeAsync(8_000)
@@ -105,7 +105,11 @@ describe("Needs attention read from its sources", () => {
       expect(a.items.map((i) => i.id)).toEqual(["w1"])
       expect(errors).toHaveLength(1)
       expect(vi.getTimerCount()).toBe(0)
-      const next = attention(ctx(errors), { admin: true, reach: everything }, { read, timeout: 8_000 })
+      const next = attention(
+        ctx(errors),
+        { admin: true, reach: everything, viewer: { userId: "", act: everything } },
+        { read, timeout: 8_000 },
+      )
       end()
       expect((await next).failed).toEqual([])
     } finally {
@@ -116,7 +120,7 @@ describe("Needs attention read from its sources", () => {
   it("names a source that failed as not read", async () => {
     const a = await attention(
       ctx([]),
-      { admin: true, reach: everything },
+      { admin: true, reach: everything, viewer: { userId: "", act: everything } },
       { read: { ...read, access: () => Promise.reject(new Error("boom")) } },
     )
     expect(a.failed).toEqual(["access"])

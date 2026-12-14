@@ -94,7 +94,6 @@ export {
   isFromAddress,
   isRoutePattern,
   isTelegramChat,
-  isTelegramUser,
   isWebAddress,
   maxRoutes,
   maxTopicId,

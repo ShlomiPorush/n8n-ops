@@ -94,14 +94,13 @@ function AccessRow({ a, onOpen }: { a: Extract<AttentionItem, { kind: "access" }
     success: () => `Access approved for ${a.agent} on ${a.name}`,
     failed: () => `approve access for ${a.agent}`,
   })
-  const { admin } = useRights()
   return (
     <PlainRow
       a={a}
       label="Access request"
       onOpen={onOpen}
       actions={
-        admin && (
+        a.canDecide && (
           <BusyButton
             size="sm"
             variant="primary"
@@ -188,6 +187,8 @@ export function AttentionRow({ a, onOpen }: { a: AttentionItem; onOpen?: OpenIte
       return <PlainRow a={a} label={statusOf("health", a.health === "down" ? "down" : "warn").label} onOpen={onOpen} />
     case "worker":
       return <PlainRow a={a} label="Worker offline" onOpen={onOpen} />
+    case "approvers":
+      return <PlainRow a={a} label="Not heard" onOpen={onOpen} />
   }
 }
 

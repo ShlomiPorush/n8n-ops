@@ -331,7 +331,7 @@ export function restRoutes(ctx: Ctx) {
       const input = accessInput(parsed.data)
       if (typeof input === "string") return c.json({ error: "invalid", message: input }, 400)
       try {
-        return c.json({ data: await requestAccess(ctx, tokenOf(c), input) }, 201)
+        return c.json({ data: await requestAccess(ctx, tokenOf(c), input, c.get("reach")) }, 201)
       } catch (e) {
         const [body, status] = accessError(e)
         return c.json(body, status)
@@ -683,7 +683,7 @@ export function buildMcpServer(
     (a) => {
       const input = accessInput(a as AccessRequestBody)
       if (typeof input === "string") throw new AccessError("invalid", input)
-      return requestAccess(ctx, access.tokenId, input)
+      return requestAccess(ctx, access.tokenId, input, scope.reach)
     },
   )
   accessTool(

@@ -20,6 +20,7 @@ export type AccessInstance = {
 
 export type EditorChoices = {
   grantable: Record<string, string[]>
+  maxMinutes: number
   others: { instanceId: string; name: string; scopes: string[] }[]
 }
 

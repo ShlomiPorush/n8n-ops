@@ -179,14 +179,6 @@ describe("a refused save names the field and the entry in words (SV-1, SV-12)", 
     expect(data.email).toBeUndefined()
   })
 
-  it("names a bad Telegram approver", async () => {
-    const res = await send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/access")(
-      "PUT",
-      { telegramApprovers: ["123", "alice"] },
-    )
-    expect(res.body.message).toBe('Who may approve in Telegram: "alice" is not a Telegram user ID or @username')
-  })
-
   it("keeps at least one known default channel for access requests", async () => {
     const access = send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/access")
     const none = await access("PUT", { defaultNotify: [] })

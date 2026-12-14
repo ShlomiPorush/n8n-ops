@@ -3,7 +3,6 @@ import {
   isEmailAddress,
   isFromAddress,
   isTelegramChat,
-  isTelegramUser,
   numberProblem,
   settingLabel,
   splitEntries,
@@ -42,13 +41,6 @@ describe("email addresses", () => {
 })
 
 describe("Telegram", () => {
-  it("takes a user ID or an @username as an approver, as the approver check compares them", () => {
-    expect(isTelegramUser("123456789")).toBe(true)
-    expect(isTelegramUser("@ops_lead")).toBe(true)
-    expect(isTelegramUser("ops_lead")).toBe(false)
-    expect(isTelegramUser("-100123")).toBe(false)
-  })
-
   it("takes a negative group ID or a channel name as the chat", () => {
     expect(isTelegramChat("-1001234567890")).toBe(true)
     expect(isTelegramChat("4242")).toBe(true)
@@ -61,7 +53,6 @@ describe("problems in words", () => {
   it("names the refused entries of a list", () => {
     expect(valueProblem("emails", ["ok@example.com", "bob"])).toBe('"bob" is not an email address')
     expect(valueProblem("emails", ["bob", "eve@x", "ok@example.com"])).toBe('"bob" and "eve@x" are not email addresses')
-    expect(valueProblem("telegram-users", ["alice"])).toBe('"alice" is not a Telegram user ID or @username')
     expect(valueProblem("emails", [])).toBeNull()
   })
 

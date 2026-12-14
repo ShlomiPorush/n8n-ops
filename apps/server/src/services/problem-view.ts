@@ -20,10 +20,11 @@ import { executionUrl } from "./instances.ts"
 export { type CauseFields, causeFields } from "./cause.ts"
 
 import { resolveProblemId } from "./problems.ts"
+import { inReach, type Reach } from "./reach.ts"
 
 const a = affectedWorkflows
 
-function summary(instanceId?: string) {
+function summary(reach: Reach, instanceId?: string) {
   return {
     problemId: a.problemId,
     status:
@@ -35,16 +36,16 @@ function summary(instanceId?: string) {
     firstSeen: sql<Date>`min(${a.firstSeen})`.as("p_first_seen"),
     lastSeen: sql<Date>`max(${a.lastSeen})`.as("p_last_seen"),
     mutedUntil: sql<Date | null>`max(${a.mutedUntil}) filter (where ${a.status} = 'muted')`.as("p_muted_until"),
-    where: instanceId ? eq(a.instanceId, instanceId) : undefined,
+    where: and(instanceId ? eq(a.instanceId, instanceId) : undefined, inReach(a.instanceId, reach)),
   }
 }
 
-function summaryQuery(ctx: Pick<Ctx, "db">, instanceId?: string) {
-  const { where, ...columns } = summary(instanceId)
+function summaryQuery(ctx: Pick<Ctx, "db">, reach: Reach, instanceId?: string) {
+  const { where, ...columns } = summary(reach, instanceId)
   return ctx.db.select(columns).from(a).where(where).groupBy(a.problemId).as("s")
 }
 
-function reachQuery(ctx: Pick<Ctx, "db">) {
+function spreadQuery(ctx: Pick<Ctx, "db">, reach: Reach) {
   return ctx.db
     .select({
       problemId: a.problemId,
@@ -54,6 +55,7 @@ function reachQuery(ctx: Pick<Ctx, "db">) {
     })
     .from(a)
     .innerJoin(instances, eq(a.instanceId, instances.id))
+    .where(inReach(a.instanceId, reach))
     .groupBy(a.problemId)
     .as("w")
 }
@@ -161,14 +163,20 @@ const affectedColumns = {
   resolvedAt: a.resolvedAt,
 }
 
-async function affectedOf(ctx: Pick<Ctx, "db">, problemIds: string[], instanceId?: string, limit?: number) {
+async function affectedOf(
+  ctx: Pick<Ctx, "db">,
+  reach: Reach,
+  problemIds: string[],
+  instanceId?: string,
+  limit?: number,
+) {
   const byProblem = new Map<string, AffectedItem[]>()
   if (!problemIds.length) return byProblem
   const rows = await ctx.db
     .select(affectedColumns)
     .from(a)
     .innerJoin(instances, eq(a.instanceId, instances.id))
-    .where(inArray(a.problemId, problemIds))
+    .where(and(inArray(a.problemId, problemIds), inReach(a.instanceId, reach)))
     .orderBy(...(instanceId ? [desc(sql`${a.instanceId} = ${instanceId}`)] : []), desc(a.lastSeen), asc(a.id))
   const now = Date.now()
   for (const { problemId, target, targetSource, reason, kind, ...row } of rows) {
@@ -184,25 +192,49 @@ async function affectedOf(ctx: Pick<Ctx, "db">, problemIds: string[], instanceId
   return byProblem
 }
 
+function shownCause(
+  reach: Reach,
+  shared: Parameters<typeof causeFields>[0],
+  reachable: AffectedItem[] | undefined,
+): (CauseFields & { errorMessage: string }) | null {
+  if (reach === null) return { errorMessage: shared.errorMessage, ...causeFields(shared) }
+  const newest = reachable?.[0]
+  if (!newest) return null
+  const { errorMessage, title, target, targetSource, reason, kind, hint } = newest
+  return { errorMessage, title, target, targetSource, reason, kind, hint }
+}
+
 const problemMergedByHand = sql<boolean>`exists (select 1 from ${problems} m where m.merged_into = ${problems.id} and not m.regrouped)`
 
 export async function problemPage(
   ctx: Pick<Ctx, "db">,
-  { order, limit = 200, status, instanceId, q }: ProblemFilter & { order?: "recent"; limit?: number },
+  {
+    order,
+    limit = 200,
+    status,
+    instanceId,
+    q,
+    reach,
+  }: ProblemFilter & { order?: "recent"; limit?: number; reach: Reach },
 ): Promise<{ items: ProblemItem[]; total: number }> {
-  const s = summaryQuery(ctx, instanceId)
-  const w = reachQuery(ctx)
+  const s = summaryQuery(ctx, reach, instanceId)
+  const w = spreadQuery(ctx, reach)
   const where: (SQL | undefined)[] = [isNull(problems.mergedInto), eq(problems.regrouped, false)]
   if (status === "open" || status === "muted" || status === "resolved") where.push(eq(s.status, status))
   if (q) {
     const like = likeContains(q)
+    const inRows = or(
+      ilike(a.workflowName, like),
+      ilike(a.nodeName, like),
+      ilike(a.errorMessage, like),
+      ilike(a.target, like),
+      ilike(a.reason, like),
+    )
+    const rowMatches = sql`exists (select 1 from ${a} where ${and(eq(a.problemId, problems.id), inReach(a.instanceId, reach), inRows)})`
     where.push(
-      or(
-        ilike(problems.errorMessage, like),
-        ilike(problems.target, like),
-        ilike(problems.reason, like),
-        sql`exists (select 1 from ${a} where ${a.problemId} = ${problems.id} and (${ilike(a.workflowName, like)} or ${ilike(a.nodeName, like)} or ${ilike(a.errorMessage, like)} or ${ilike(a.target, like)} or ${ilike(a.reason, like)}))`,
-      ),
+      reach === null
+        ? or(ilike(problems.errorMessage, like), ilike(problems.target, like), ilike(problems.reason, like), rowMatches)
+        : rowMatches,
     )
   }
   const rank = sql<number>`case
@@ -241,19 +273,30 @@ export async function problemPage(
     .limit(limit)
   const affected = await affectedOf(
     ctx,
+    reach,
     rows.map((row) => row.id),
     instanceId,
     AFFECTED_IN_LIST,
   )
   return {
-    items: rows.map(({ total: _, target, targetSource, reason, kind, ...row }) => ({
-      ...row,
-      ...causeFields({ errorMessage: row.errorMessage, target, targetSource, reason, kind }),
-      firstSeen: new Date(row.firstSeen),
-      lastSeen: new Date(row.lastSeen),
-      mutedUntil: row.mutedUntil ? new Date(row.mutedUntil) : null,
-      affectedWorkflows: affected.get(row.id) ?? [],
-    })),
+    items: rows.flatMap(({ total: _, target, targetSource, reason, kind, ...row }) => {
+      const cause = shownCause(
+        reach,
+        { errorMessage: row.errorMessage, target, targetSource, reason, kind },
+        affected.get(row.id),
+      )
+      if (!cause) return []
+      return [
+        {
+          ...row,
+          ...cause,
+          firstSeen: new Date(row.firstSeen),
+          lastSeen: new Date(row.lastSeen),
+          mutedUntil: row.mutedUntil ? new Date(row.mutedUntil) : null,
+          affectedWorkflows: affected.get(row.id) ?? [],
+        },
+      ]
+    }),
     total: rows[0]?.total ?? 0,
   }
 }
@@ -303,9 +346,14 @@ export async function problemRowsPage(
     instanceId,
     q,
     section,
-  }: ProblemFilter & { order?: ProblemOrder | null; limit?: number; section?: OpenSection },
+    reach,
+  }: ProblemFilter & { order?: ProblemOrder | null; limit?: number; section?: OpenSection; reach: Reach },
 ): Promise<{ items: ProblemRowItem[]; total: number; sections: SectionCounts }> {
-  const where: (SQL | undefined)[] = [isNull(problems.mergedInto), eq(problems.regrouped, false)]
+  const where: (SQL | undefined)[] = [
+    isNull(problems.mergedInto),
+    eq(problems.regrouped, false),
+    inReach(a.instanceId, reach),
+  ]
   if (instanceId) where.push(eq(a.instanceId, instanceId))
   if (status === "open" || status === "muted" || status === "resolved") where.push(eq(a.status, status))
   if (q) {
@@ -343,6 +391,7 @@ export async function problemRowsPage(
       workflows: sql<number>`count(distinct (${a.instanceId}, ${a.workflowId}))::int`.as("peer_workflows"),
     })
     .from(a)
+    .where(inReach(a.instanceId, reach))
     .groupBy(a.problemId)
     .as("peers")
   const counted = await ctx.db
@@ -395,11 +444,11 @@ export async function problemRowsPage(
   return { items, total: rows[0]?.total ?? 0, sections }
 }
 
-export async function problemItems(ctx: Pick<Ctx, "db">, ids: string[], limit?: number) {
+export async function problemItems(ctx: Pick<Ctx, "db">, reach: Reach, ids: string[], limit?: number) {
   const items = new Map<string, ProblemItem>()
   if (!ids.length) return items
-  const s = summaryQuery(ctx)
-  const w = reachQuery(ctx)
+  const s = summaryQuery(ctx, reach)
+  const w = spreadQuery(ctx, reach)
   const rows = await ctx.db
     .select({
       id: problems.id,
@@ -425,30 +474,38 @@ export async function problemItems(ctx: Pick<Ctx, "db">, ids: string[], limit?: 
     .where(and(inArray(problems.id, ids), isNull(problems.mergedInto)))
   const affected = await affectedOf(
     ctx,
+    reach,
     rows.map((r) => r.id),
     undefined,
     limit,
   )
-  for (const { target, targetSource, reason, kind, ...row } of rows)
+  for (const { target, targetSource, reason, kind, ...row } of rows) {
+    const cause = shownCause(
+      reach,
+      { errorMessage: row.errorMessage, target, targetSource, reason, kind },
+      affected.get(row.id),
+    )
+    if (!cause) continue
     items.set(row.id, {
       ...row,
-      ...causeFields({ errorMessage: row.errorMessage, target, targetSource, reason, kind }),
+      ...cause,
       firstSeen: new Date(row.firstSeen),
       lastSeen: new Date(row.lastSeen),
       mutedUntil: row.mutedUntil ? new Date(row.mutedUntil) : null,
       affectedWorkflows: affected.get(row.id) ?? [],
     })
+  }
   return items
 }
 
-export async function problemItem(ctx: Pick<Ctx, "db">, id: string): Promise<ProblemItem | null> {
-  return (await problemItems(ctx, [id])).get(id) ?? null
+export async function problemItem(ctx: Pick<Ctx, "db">, reach: Reach, id: string): Promise<ProblemItem | null> {
+  return (await problemItems(ctx, reach, [id])).get(id) ?? null
 }
 
-export async function problemDetail(ctx: Pick<Ctx, "db">, id: string, workflow?: string) {
+export async function problemDetail(ctx: Pick<Ctx, "db">, reach: Reach, id: string, workflow?: string) {
   const resolved = await resolveProblemId(ctx.db, id)
   if (!resolved) return null
-  const problem = await problemItem(ctx, resolved.problemId)
+  const problem = await problemItem(ctx, reach, resolved.problemId)
   if (!problem) return null
   const chosenId = workflow ?? resolved.affectedWorkflowId
   const chosen = chosenId ? problem.affectedWorkflows.find((w) => w.id === chosenId) : problem.affectedWorkflows[0]
@@ -483,7 +540,7 @@ export async function problemDetail(ctx: Pick<Ctx, "db">, id: string, workflow?:
   const graph = stored?.workflowData
     ? workflowGraph(stored.workflowData, stored.data?.resultData?.runData ?? {}, chosen.nodeName)
     : []
-  const s = summaryQuery(ctx)
+  const s = summaryQuery(ctx, reach)
   const others = await ctx.db
     .select({ id: problems.id, total: sql<number>`count(*) over()`.mapWith(Number) })
     .from(problems)
@@ -504,6 +561,7 @@ export async function problemDetail(ctx: Pick<Ctx, "db">, id: string, workflow?:
     .limit(SAME_TARGET_LIMIT)
   const otherItems = await problemItems(
     ctx,
+    reach,
     others.map((o) => o.id),
     1,
   )
@@ -542,7 +600,7 @@ export async function problemDetail(ctx: Pick<Ctx, "db">, id: string, workflow?:
 
 export type ProblemDetail = NonNullable<Awaited<ReturnType<typeof problemDetail>>>
 
-export async function regroupedView(ctx: Pick<Ctx, "db">, id: string) {
+export async function regroupedView(ctx: Pick<Ctx, "db">, reach: Reach, id: string) {
   const [problem] = await ctx.db
     .select({ id: problems.id, regrouped: problems.regrouped })
     .from(problems)
@@ -571,7 +629,8 @@ export async function regroupedView(ctx: Pick<Ctx, "db">, id: string) {
         .from(problems)
         .where(inArray(problems.id, targets))
     : []
-  const items = await problemItems(ctx, [...new Set(followed.map((p) => p.mergedInto ?? p.id))], 5)
+  const items = await problemItems(ctx, reach, [...new Set(followed.map((p) => p.mergedInto ?? p.id))], 5)
+  if (reach !== null && !items.size) return null
   return {
     regrouped: true as const,
     problems: [...items.values()].map((p) => ({
@@ -584,7 +643,12 @@ export async function regroupedView(ctx: Pick<Ctx, "db">, id: string) {
   }
 }
 
-export async function problemFailure(ctx: Pick<Ctx, "db">, id: string, opts: { workflow?: string; failure?: string }) {
+export async function problemFailure(
+  ctx: Pick<Ctx, "db">,
+  reach: Reach,
+  id: string,
+  opts: { workflow?: string; failure?: string },
+) {
   const resolved = await resolveProblemId(ctx.db, id)
   if (!resolved) return null
   const workflow = opts.workflow ?? resolved.affectedWorkflowId ?? undefined
@@ -592,7 +656,7 @@ export async function problemFailure(ctx: Pick<Ctx, "db">, id: string, opts: { w
     const [inProblem] = await ctx.db
       .select({ id: a.id })
       .from(a)
-      .where(and(eq(a.id, workflow), eq(a.problemId, resolved.problemId)))
+      .where(and(eq(a.id, workflow), eq(a.problemId, resolved.problemId), inReach(a.instanceId, reach)))
     if (!inProblem) return null
   }
   const [row] = await ctx.db
@@ -603,6 +667,7 @@ export async function problemFailure(ctx: Pick<Ctx, "db">, id: string, opts: { w
     .where(
       and(
         eq(a.problemId, resolved.problemId),
+        inReach(a.instanceId, reach),
         workflow ? eq(a.id, workflow) : undefined,
         opts.failure ? eq(failures.id, opts.failure) : undefined,
       ),
@@ -634,7 +699,7 @@ export async function problemFailure(ctx: Pick<Ctx, "db">, id: string, opts: { w
 
 export async function openProblemCount(
   ctx: Pick<Ctx, "db">,
-  { instanceId, before }: { instanceId?: string; before?: Date } = {},
+  { instanceId, before, reach }: { instanceId?: string; before?: Date; reach: Reach },
 ) {
   const [row] = await ctx.db
     .select({ n: sql<number>`count(distinct ${a.problemId})::int` })
@@ -644,15 +709,16 @@ export async function openProblemCount(
         eq(a.status, "open"),
         instanceId ? eq(a.instanceId, instanceId) : undefined,
         before ? lte(a.createdAt, before) : undefined,
+        inReach(a.instanceId, reach),
       ),
     )
   return row?.n ?? 0
 }
 
-export async function openProblemsByInstance(ctx: Pick<Ctx, "db">, before?: Date) {
+export async function openProblemsByInstance(ctx: Pick<Ctx, "db">, reach: Reach, before?: Date) {
   return ctx.db
     .select({ instanceId: a.instanceId, n: sql<number>`count(distinct ${a.problemId})::int` })
     .from(a)
-    .where(and(eq(a.status, "open"), before ? lte(a.createdAt, before) : undefined))
+    .where(and(eq(a.status, "open"), before ? lte(a.createdAt, before) : undefined, inReach(a.instanceId, reach)))
     .groupBy(a.instanceId)
 }

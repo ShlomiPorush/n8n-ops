@@ -7,6 +7,7 @@ import { handleAccessCallback } from "../services/access-notify.ts"
 import { type CallbackUpdate, handleTelegramCallback, sendTestTelegram, telegramClient } from "../services/alerts.ts"
 import { emailFailureText, telegramFailureText } from "../services/draft-tests.ts"
 import { buildReport, sendEmail } from "../services/reports.ts"
+import { handleTelegramMessage, type MessageUpdate } from "../services/telegram-link.ts"
 
 export function telegramWebhookRoutes(ctx: Ctx) {
   const app = new Hono<Env>()
@@ -14,8 +15,9 @@ export function telegramWebhookRoutes(ctx: Ctx) {
     const { webhookSecret } = await ctx.settings.get("telegram")
     const header = c.req.header("x-telegram-bot-api-secret-token") ?? ""
     if (!webhookSecret || !safeEqual(header, webhookSecret)) return c.json({ error: "unauthorized" }, 401)
-    const update = (await c.req.json().catch(() => ({}))) as CallbackUpdate
+    const update = (await c.req.json().catch(() => ({}))) as CallbackUpdate & MessageUpdate
     try {
+      if (await handleTelegramMessage(ctx, update)) return c.json({ ok: true })
       const tg = await telegramClient(ctx)
       const cb = update.callback_query
       const inChat = Boolean(tg && cb && String(cb.message?.chat?.id) === tg.chatId)

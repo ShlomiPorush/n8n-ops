@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { and, asc, count, eq, ne, sql } from "drizzle-orm"
+import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm"
 import { z } from "zod"
 import { INVITE_HOURS, LOGIN_DOMAIN, onResetLink, USERNAME_MAX, USERNAME_PATTERN } from "../auth/auth.ts"
 import { type Ctx, changed } from "../context.ts"
-import { type Role, user, verification } from "../db/schema.ts"
+import { instances, type Role, user, userAccess, userInstances, verification } from "../db/schema.ts"
 import { roleOf } from "../http/middleware.ts"
 import { advisoryLocks } from "../lib/advisory-locks.ts"
 import { endConnectionsOf } from "../oauth/agents.ts"
@@ -33,7 +33,16 @@ export type UserStatus = "active" | "invited" | "disabled"
 
 export class UserChangeError extends Error {
   constructor(
-    readonly code: "not_found" | "busy" | "last_admin" | "self" | "taken" | "not_invited" | "no_mail" | "invited",
+    readonly code:
+      | "not_found"
+      | "busy"
+      | "last_admin"
+      | "self"
+      | "taken"
+      | "not_invited"
+      | "no_mail"
+      | "invited"
+      | "unknown_instance",
     message: string,
   ) {
     super(message)
@@ -48,6 +57,46 @@ type Tx = Parameters<Parameters<Ctx["db"]["transaction"]>[0]>[0]
 const hasPassword = sql<boolean>`exists (${sql.raw(
   `select 1 from "auth_account" where "auth_account"."user_id" = "auth_user"."id" and "auth_account"."provider_id" = 'credential' and "auth_account"."password" is not null`,
 )})`
+
+export type InstanceAccess = { all: boolean; ids: string[] }
+
+async function accessOf(db: Tx | Ctx["db"], ids?: string[]) {
+  const [rows, listed] = await Promise.all([
+    db
+      .select()
+      .from(userAccess)
+      .where(ids ? inArray(userAccess.userId, ids) : undefined),
+    db
+      .select()
+      .from(userInstances)
+      .where(ids ? inArray(userInstances.userId, ids) : undefined),
+  ])
+  return (userId: string): InstanceAccess => ({
+    all: rows.find((r) => r.userId === userId)?.allInstances ?? false,
+    ids: listed.filter((r) => r.userId === userId).map((r) => r.instanceId),
+  })
+}
+
+async function mustExist(db: Ctx["db"] | Tx, ids: string[]) {
+  if (!ids.length) return
+  const known = await db.select({ id: instances.id }).from(instances).where(inArray(instances.id, ids))
+  if (known.length !== ids.length)
+    throw new UserChangeError("unknown_instance", "One of the chosen instances no longer exists. Reload the page.")
+}
+
+async function saveAccess(tx: Tx, userId: string, access: InstanceAccess) {
+  const ids = [...new Set(access.ids)]
+  await mustExist(tx, ids)
+  await tx
+    .insert(userAccess)
+    .values({ userId, allInstances: access.all })
+    .onConflictDoUpdate({ target: userAccess.userId, set: { allInstances: access.all } })
+  await tx.delete(userInstances).where(eq(userInstances.userId, userId))
+  if (ids.length) await tx.insert(userInstances).values(ids.map((instanceId) => ({ userId, instanceId })))
+}
+
+const losesInstances = (before: InstanceAccess, after: InstanceAccess) =>
+  before.all ? !after.all : !after.all && before.ids.some((id) => !after.ids.includes(id))
 
 export async function listUsers(ctx: Ctx) {
   const rows = await ctx.db
@@ -65,6 +114,7 @@ export async function listUsers(ctx: Ctx) {
     })
     .from(user)
     .orderBy(asc(user.username))
+  const access = await accessOf(ctx.db)
   return rows.map((r) => ({
     id: r.id,
     username: r.username ?? r.login ?? r.name,
@@ -72,6 +122,7 @@ export async function listUsers(ctx: Ctx) {
     role: roleOf(r),
     status: statusOf(r),
     twoFactor: Boolean(r.twoFactor),
+    instances: access(r.id),
     createdAt: r.createdAt,
   }))
 }
@@ -132,7 +183,7 @@ export async function createUser(
   ctx: Ctx,
   request: Request,
   who: Who,
-  input: { username: string; email?: string; role: Role },
+  input: { username: string; email?: string; role: Role; instances: InstanceAccess },
 ) {
   const { auth } = await ctx.auth()
   const email = input.email?.toLowerCase() ?? placeholderEmail()
@@ -141,6 +192,8 @@ export async function createUser(
     .from(user)
     .where(sql`lower(${user.username}) = lower(${input.username}) or lower(${user.email}) = ${email}`)
   if (taken.length) throw new UserChangeError("taken", "A user with this username or email already exists.")
+  const access: InstanceAccess = input.role === "admin" ? { all: true, ids: [] } : input.instances
+  await mustExist(ctx.db, [...new Set(access.ids)])
   const created = await auth.api.createUser({
     ...headersOf(request),
     body: {
@@ -150,6 +203,7 @@ export async function createUser(
       data: { username: input.username.toLowerCase(), displayUsername: input.username },
     },
   })
+  await ctx.db.transaction((tx) => saveAccess(tx, created.user.id, access))
   await ctx.audit({
     actor: who.username,
     action: "User created",
@@ -226,6 +280,29 @@ export async function enableUser(ctx: Ctx, request: Request, who: Who, id: strin
   await dropInviteLinks(ctx.db, id)
   await auth.api.unbanUser({ ...headersOf(request), body: { userId: id } })
   await ctx.audit({ actor: who.username, action: "User enabled", target: target.name, via: "web" })
+}
+
+export async function setInstances(ctx: Ctx, request: Request, who: Who, id: string, after: InstanceAccess) {
+  const { auth } = await ctx.auth()
+  await withUsersLock(ctx, async (tx) => {
+    const target = await find({ db: tx }, id)
+    const before = (await accessOf(tx, [id]))(id)
+    const fewerRights = target.role !== "admin" && losesInstances(before, after)
+    await saveAccess(tx, id, after)
+    if (fewerRights) await endRightsOf(ctx, tx, id, who)
+    await ctx.audit(
+      {
+        actor: who.username,
+        action: "User instances changed",
+        target: target.name,
+        via: "web",
+        details: { all: after.all, instances: after.all ? [] : after.ids.length },
+      },
+      tx,
+    )
+    if (fewerRights) await auth.api.revokeUserSessions({ ...headersOf(request), body: { userId: id } })
+  })
+  changed(ctx, "access", "overview")
 }
 
 const dropInviteLinks = (db: Tx | Ctx["db"], id: string) => db.delete(verification).where(eq(verification.value, id))

@@ -1,17 +1,33 @@
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { eq, sql } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 import postgres from "postgres"
 import { afterAll, describe, expect, it } from "vitest"
 import { createApp } from "../app.ts"
 import { createAuthSource } from "../auth/current.ts"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
-import { apiTokens, auditLog, session, user, verification } from "../db/schema.ts"
+import {
+  affectedWorkflows,
+  apiTokens,
+  auditLog,
+  backupRuns,
+  failures,
+  instances,
+  problems,
+  session,
+  user,
+  userAccess,
+  userInstances,
+  verification,
+  workflows,
+} from "../db/schema.ts"
 import { features } from "../features.ts"
+import { USER_ROUTES } from "../http/user-policy.ts"
+import { advisoryLocks } from "../lib/advisory-locks.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSettings } from "../lib/settings.ts"
 import { changeRole, registerInviteLinks, UserChangeError } from "./users.ts"
@@ -109,10 +125,21 @@ async function setUp() {
   expect(signed.status).toBe(200)
   const ownerId = await withTwoFactor("owner")
 
-  const accept = async (cookie: string, username: string, role: "admin" | "operator" | "viewer", withEmail = true) => {
+  const accept = async (
+    cookie: string,
+    username: string,
+    role: "admin" | "operator" | "viewer",
+    withEmail = true,
+    reach: { all: boolean; ids: string[] } = { all: true, ids: [] },
+  ) => {
     const made = await call("POST", "/api/users", {
       cookie,
-      json: { username, ...(withEmail ? { email: `${username.toLowerCase()}@example.com` } : {}), role },
+      json: {
+        username,
+        ...(withEmail ? { email: `${username.toLowerCase()}@example.com` } : {}),
+        role,
+        instances: reach,
+      },
     })
     expect(made.status).toBe(201)
     const { id } = (await made.json()) as { id: string }
@@ -318,5 +345,247 @@ describe("the users migration", () => {
     await database.migrate(folder)
     expect(await database.db.select({ role: user.role }).from(user)).toEqual([{ role: "admin" }])
     expect(await database.db.select({ userId: apiTokens.userId }).from(apiTokens)).toEqual([{ userId: "u1" }])
+    expect(await database.db.select().from(userAccess)).toEqual([{ userId: "u1", allInstances: true }])
+  })
+})
+
+const HIDDEN = /beta-hidden|self-secret|storage said no/
+
+async function twoInstances(db: Database["db"]) {
+  const [alpha, beta] = await db
+    .insert(instances)
+    .values([
+      { name: "alpha", baseUrl: "http://alpha:5678", chosenCapabilities: ["monitor", "map", "backup", "health"] },
+      { name: "beta-hidden", baseUrl: "http://beta-hidden:5678", chosenCapabilities: ["monitor", "map", "backup"] },
+    ])
+    .returning()
+  if (!alpha || !beta) throw new Error("no instances")
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000)
+  const problem = async (errorMessage: string) => {
+    const [made] = await db
+      .insert(problems)
+      .values({ errorMessage, fingerprint: randomBytes(8).toString("hex") })
+      .returning()
+    if (!made) throw new Error("no problem")
+    return made
+  }
+  const row = async (problemId: string, instanceId: string, name: string, errorMessage: string, minutesAgo: number) => {
+    const [made] = await db
+      .insert(affectedWorkflows)
+      .values({
+        problemId,
+        instanceId,
+        workflowId: name,
+        workflowName: name,
+        nodeName: "HTTP Request",
+        errorMessage,
+        fingerprint: randomBytes(8).toString("hex"),
+        count: 1,
+        firstSeen: at(minutesAgo),
+        lastSeen: at(minutesAgo),
+      })
+      .returning()
+    if (!made) throw new Error("no row")
+    await db.insert(failures).values({
+      affectedWorkflowId: made.id,
+      instanceId,
+      executionId: randomBytes(4).toString("hex"),
+      workflowId: name,
+    })
+    return made
+  }
+  const own = await problem("alpha only")
+  const ownRow = await row(own.id, alpha.id, "alpha-flow", "alpha only", 5)
+  const hidden = await problem("beta-hidden only")
+  const hiddenRow = await row(hidden.id, beta.id, "beta-hidden-flow", "beta-hidden only", 5)
+  const shared = await problem("beta-hidden shared")
+  const sharedOwn = await row(shared.id, alpha.id, "alpha-shared", "alpha side", 9)
+  const sharedHidden = await row(shared.id, beta.id, "beta-hidden-shared", "beta-hidden side", 1)
+  const failureOf = async (rowId: string) =>
+    (await db.select({ id: failures.id }).from(failures).where(eq(failures.affectedWorkflowId, rowId)))[0]?.id ?? ""
+  const flow = (instanceId: string, name: string) => ({
+    instanceId,
+    workflowId: name,
+    name,
+    active: false,
+    triggerType: "manual",
+    structureHash: "same",
+    nodeCount: 3,
+  })
+  await db.insert(workflows).values([flow(alpha.id, "alpha-flow"), flow(beta.id, "beta-hidden-flow")])
+  await db.insert(backupRuns).values([
+    { instanceId: alpha.id, status: "failed", error: "alpha storage said no" },
+    { instanceId: beta.id, status: "failed", error: "beta-hidden storage error" },
+    { instanceId: null, status: "failed", error: "self-secret error" },
+  ])
+  return {
+    alpha,
+    beta,
+    own,
+    ownRow,
+    hidden,
+    hiddenRow,
+    shared,
+    sharedOwn,
+    sharedHidden,
+    ownFailure: await failureOf(ownRow.id),
+    hiddenFailure: await failureOf(hiddenRow.id),
+  }
+}
+
+const ID = ":id{[0-9a-fA-F-]{36}}"
+
+describe("instance reach", () => {
+  it("shows a user limited to one instance nothing of another, on every read route", async () => {
+    const s = await setUp()
+    const d = await twoInstances(s.db)
+    const viewer = await s.accept(s.owner.cookie, "Vic", "viewer", true, { all: false, ids: [d.alpha.id] })
+    const shown: Record<string, string[]> = {
+      "GET /api/account/telegram": ["/api/account/telegram"],
+      "GET /api/backups": ["/api/backups"],
+      "GET /api/backups/:instanceId/runs": [`/api/backups/${d.alpha.id}/runs`],
+      "GET /api/events": [],
+      "GET /api/instances": ["/api/instances"],
+      [`GET /api/instances/${ID}`]: [`/api/instances/${d.alpha.id}`],
+      [`GET /api/instances/${ID}/health-history`]: [`/api/instances/${d.alpha.id}/health-history`],
+      "GET /api/overview": ["/api/overview"],
+      "GET /api/overview/summary": ["/api/overview/summary"],
+      "GET /api/overview/attention": ["/api/overview/attention"],
+      "GET /api/problems": ["/api/problems?status=all", "/api/problems?status=all&q=side"],
+      "GET /api/problems/rows": ["/api/problems/rows?status=all", "/api/problems/rows?status=all&q=side"],
+      "GET /api/problems/:id": [`/api/problems/${d.shared.id}`, `/api/problems/${d.own.id}`],
+      "GET /api/problems/:id/failures/:failureId": [`/api/problems/${d.own.id}/failures/${d.ownFailure}`],
+      "GET /api/session": ["/api/session"],
+      "GET /api/session/me": ["/api/session/me"],
+      "GET /api/workflows": ["/api/workflows"],
+    }
+    const reads = Object.entries(USER_ROUTES)
+      .filter(([key, need]) => key.startsWith("GET ") && need !== "admin")
+      .map(([key]) => key)
+    expect(Object.keys(shown).sort()).toEqual(reads.sort())
+    for (const path of Object.values(shown).flat()) {
+      const res = await s.call("GET", path, { cookie: viewer.cookie })
+      const body = await res.text()
+      expect(res.status, path).toBe(200)
+      expect(body, path).not.toMatch(HIDDEN)
+    }
+    const shared = (await (await s.call("GET", `/api/problems/${d.shared.id}`, { cookie: viewer.cookie })).json()) as {
+      errorMessage: string
+      instances: string[]
+      affectedWorkflows: { workflowName: string }[]
+    }
+    expect([shared.errorMessage, shared.instances, shared.affectedWorkflows.map((w) => w.workflowName)]).toEqual([
+      "alpha side",
+      ["alpha"],
+      ["alpha-shared"],
+    ])
+    const backups = (await (await s.call("GET", "/api/backups", { cookie: viewer.cookie })).json()) as {
+      self: unknown
+      instances: { lastRun: { error: string } | null }[]
+    }
+    expect([backups.self, backups.instances[0]?.lastRun?.error]).toEqual([
+      null,
+      "The backup failed. An admin can see why.",
+    ])
+    const hidden = [
+      `/api/instances/${d.beta.id}`,
+      `/api/instances/${d.beta.id}/health-history`,
+      `/api/backups/${d.beta.id}/runs`,
+      "/api/backups/self/runs",
+      `/api/problems/${d.hidden.id}`,
+      `/api/problems/${d.hiddenRow.id}`,
+      `/api/problems/${d.shared.id}?workflow=${d.sharedHidden.id}`,
+      `/api/problems/${d.hidden.id}/failures/${d.hiddenFailure}`,
+    ]
+    for (const path of hidden) expect((await s.call("GET", path, { cookie: viewer.cookie })).status, path).toBe(404)
+    const admin = await (await s.call("GET", `/api/problems/${d.shared.id}`, { cookie: s.owner.cookie })).text()
+    expect(admin).toMatch(/beta-hidden/)
+  })
+
+  it("never shows a user who reaches every instance the n8n-ops database backup", async () => {
+    const s = await setUp()
+    await twoInstances(s.db)
+    await s.db.insert(backupRuns).values({ instanceId: null, status: "ok", finishedAt: new Date() })
+    const viewer = await s.accept(s.owner.cookie, "Alma", "viewer", true, { all: true, ids: [] })
+    const lastBackup = async (cookie: string) =>
+      ((await (await s.call("GET", "/api/overview", { cookie })).json()) as { stats: { lastBackupAt: string | null } })
+        .stats.lastBackupAt
+    expect(await lastBackup(viewer.cookie)).toBeNull()
+    expect(await lastBackup(s.owner.cookie)).not.toBeNull()
+    const attention = await (await s.call("GET", "/api/overview/attention", { cookie: viewer.cookie })).text()
+    expect(attention).toMatch(/An admin can see why/)
+    expect(attention).not.toMatch(/storage|self-secret/)
+  })
+
+  it("lets an operator act only where they reach every instance the action changes", async () => {
+    const s = await setUp()
+    const d = await twoInstances(s.db)
+    const op = await s.accept(s.owner.cookie, "Olga", "operator", true, { all: false, ids: [d.alpha.id] })
+    const post = (path: string, json?: unknown) => s.call("POST", path, { cookie: op.cookie, json: json ?? {} })
+    const statusOf = async (id: string) =>
+      (
+        await s.db
+          .select({ status: affectedWorkflows.status })
+          .from(affectedWorkflows)
+          .where(eq(affectedWorkflows.id, id))
+      )[0]?.status
+    const whole = await post(`/api/problems/${d.shared.id}/resolve`)
+    expect([whole.status, ((await whole.json()) as { error: string }).error]).toEqual([403, "out_of_reach"])
+    expect(await statusOf(d.sharedOwn.id)).toBe("open")
+    expect((await post(`/api/problems/${d.shared.id}/workflows/${d.sharedHidden.id}/resolve`)).status).toBe(404)
+    expect((await post(`/api/problems/${d.shared.id}/workflows/${d.sharedOwn.id}/resolve`)).status).toBe(200)
+    expect([await statusOf(d.sharedOwn.id), await statusOf(d.sharedHidden.id)]).toEqual(["resolved", "open"])
+    expect((await post(`/api/problems/${d.hidden.id}/resolve`)).status).toBe(404)
+    expect((await post(`/api/problems/${d.own.id}/merge`, { into: d.shared.id })).status).toBe(403)
+    expect((await post(`/api/problems/${d.hidden.id}/merge`, { into: d.own.id })).status).toBe(400)
+    expect((await post(`/api/problems/${d.shared.id}/workflows/${d.sharedHidden.id}/split`)).status).toBe(404)
+    const split = await post(`/api/problems/${d.shared.id}/workflows/${d.sharedOwn.id}/split`)
+    expect([split.status, ((await split.json()) as { error: string }).error]).toEqual([403, "out_of_reach"])
+    expect((await post(`/api/instances/${d.beta.id}/refresh`)).status).toBe(404)
+    expect((await post(`/api/backups/${d.beta.id}/run`)).status).toBe(404)
+    expect((await post(`/api/workflows/sync?instance=${d.beta.id}`)).status).toBe(404)
+    const own = await post(`/api/problems/${d.own.id}/resolve`)
+    expect(own.status).toBe(200)
+    expect(await statusOf(d.ownRow.id)).toBe("resolved")
+    await s.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${advisoryLocks.users}::bigint)`)
+      const busy = await post(`/api/problems/${d.own.id}/reopen`)
+      expect([busy.status, ((await busy.json()) as { error: string }).error]).toEqual([409, "busy"])
+    })
+    expect(await statusOf(d.ownRow.id)).toBe("resolved")
+
+    const both = await s.accept(s.owner.cookie, "Omar", "operator", true, { all: false, ids: [d.alpha.id, d.beta.id] })
+    const resolved = await s.call("POST", `/api/problems/${d.shared.id}/resolve`, { cookie: both.cookie, json: {} })
+    const { receipt } = (await resolved.json()) as { receipt: { id: string } }
+    await s.db
+      .delete(userInstances)
+      .where(and(eq(userInstances.userId, both.id), eq(userInstances.instanceId, d.alpha.id)))
+    const undo = await s.call("POST", `/api/problems/${d.shared.id}/undo/${receipt.id}`, { cookie: both.cookie })
+    expect([undo.status, await statusOf(d.sharedHidden.id)]).toEqual([403, "resolved"])
+  })
+
+  it("signs a user out when an instance is taken away, and shows a new one without that", async () => {
+    const s = await setUp()
+    const d = await twoInstances(s.db)
+    const viewer = await s.accept(s.owner.cookie, "Vic", "viewer", true, { all: false, ids: [d.alpha.id] })
+    const put = (json: unknown) => s.call("PUT", `/api/users/${viewer.id}/instances`, { cookie: s.owner.cookie, json })
+    expect((await put({ all: false, ids: [d.alpha.id, d.beta.id] })).status).toBe(200)
+    const listed = await (await s.call("GET", "/api/instances", { cookie: viewer.cookie })).text()
+    expect(listed).toMatch(/beta-hidden/)
+    expect((await put({ all: false, ids: [d.beta.id] })).status).toBe(200)
+    expect((await s.call("GET", "/api/instances", { cookie: viewer.cookie })).status).toBe(401)
+    expect((await put({ all: false, ids: [randomUUID()] })).status).toBe(409)
+    const gone = { username: "Gil", role: "viewer", instances: { all: false, ids: [randomUUID()] } }
+    expect((await s.call("POST", "/api/users", { cookie: s.owner.cookie, json: gone })).status).toBe(409)
+    expect(await s.db.select({ id: user.id }).from(user).where(eq(user.username, "gil"))).toEqual([])
+    const users = (await (await s.call("GET", "/api/users", { cookie: s.owner.cookie })).json()) as {
+      users: { id: string; instances: { all: boolean; ids: string[] } }[]
+    }
+    expect(users.users.find((u) => u.id === viewer.id)?.instances).toEqual({ all: false, ids: [d.beta.id] })
+    const changes = await s.db
+      .select({ action: auditLog.action })
+      .from(auditLog)
+      .where(eq(auditLog.action, "User instances changed"))
+    expect(changes).toHaveLength(2)
   })
 })

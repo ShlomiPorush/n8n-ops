@@ -260,6 +260,13 @@
       "when": 1797160970644,
       "tag": "0036_users_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797218919071,
+      "tag": "0037_user_instances",
+      "breakpoints": true
     }
   ]
 }

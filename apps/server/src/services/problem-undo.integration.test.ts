@@ -31,6 +31,7 @@ import {
   splitAffectedWorkflow,
   undoProblemAction,
 } from "./problems.ts"
+import { everything } from "./reach.ts"
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
@@ -148,7 +149,10 @@ const state = ({ status, regression, mutedUntil, resolvedAt }: AffectedWorkflow)
 })
 
 async function act(r: AffectedWorkflow, action: Parameters<typeof applyProblemAction>[2], one = false) {
-  const result = await applyProblemAction(ctx, r.problemId, action, one ? { affectedWorkflowId: r.id } : {})
+  const result = await applyProblemAction(ctx, r.problemId, action, {
+    ...(one ? { affectedWorkflowId: r.id } : {}),
+    reach: everything,
+  })
   if (!result?.receipt) throw new Error(`${action} gave no receipt`)
   return result.receipt
 }
@@ -725,7 +729,7 @@ describe("Merge and Split", () => {
     const into = await row({ count: 1 })
     const from = await row({ count: 2 })
     await ingestExecution(ctx, instance, failureOf(from, `mf-${from.id}`), { silent: true })
-    await mergeProblems(ctx, from.problemId, into.problemId)
+    await mergeProblems(ctx, from.problemId, into.problemId, { reach: everything })
     expect(await read(from.id)).toMatchObject({ problemId: into.problemId, count: 3 })
     expect((await ctx.db.select().from(failures).where(eq(failures.affectedWorkflowId, from.id))).length).toBe(1)
     expect(await readProblem(from.problemId)).toMatchObject({ mergedInto: into.problemId })
@@ -733,16 +737,18 @@ describe("Merge and Split", () => {
       silent: true,
     })
     expect(joined).toMatchObject({ problemId: into.problemId, reason: "joined" })
-    await expect(mergeProblems(ctx, from.problemId, into.problemId)).rejects.toThrow("problem not found")
-    await expect(mergeProblems(ctx, into.problemId, into.problemId)).rejects.toThrow()
+    await expect(mergeProblems(ctx, from.problemId, into.problemId, { reach: everything })).rejects.toThrow(
+      "problem not found",
+    )
+    await expect(mergeProblems(ctx, into.problemId, into.problemId, { reach: everything })).rejects.toThrow()
   })
 
   it("two opposite Merges at once leave no loop", async () => {
     const a = await row()
     const b = await row()
     await Promise.allSettled([
-      mergeProblems(ctx, a.problemId, b.problemId),
-      mergeProblems(ctx, b.problemId, a.problemId),
+      mergeProblems(ctx, a.problemId, b.problemId, { reach: everything }),
+      mergeProblems(ctx, b.problemId, a.problemId, { reach: everything }),
     ])
     const both = await Promise.all([readProblem(a.problemId), readProblem(b.problemId)])
     expect(both.filter((p) => p?.mergedInto)).toHaveLength(1)
@@ -751,7 +757,7 @@ describe("Merge and Split", () => {
   it("Split moves one workflow into a Problem of its own; the text keeps joining the original", async () => {
     const stays = await row()
     const leaves = await row({ errorMessage: stays.errorMessage }, stays.problemId)
-    const split = await splitAffectedWorkflow(ctx, stays.problemId, leaves.id)
+    const split = await splitAffectedWorkflow(ctx, stays.problemId, leaves.id, { reach: everything })
     expect(split?.problem).toMatchObject({ errorMessage: stays.errorMessage, fingerprint: null })
     expect(await read(leaves.id)).toMatchObject({ problemId: split?.problem.id })
     const again = await ingestExecution(ctx, instance, failureOf(leaves, `sp-${leaves.id}`), { silent: true })
@@ -760,8 +766,10 @@ describe("Merge and Split", () => {
       silent: true,
     })
     expect(joined?.problemId).toBe(stays.problemId)
-    await expect(splitAffectedWorkflow(ctx, split?.problem.id ?? "", leaves.id)).rejects.toThrow("only this workflow")
-    expect(await splitAffectedWorkflow(ctx, stays.problemId, leaves.id)).toBeNull()
+    await expect(splitAffectedWorkflow(ctx, split?.problem.id ?? "", leaves.id, { reach: everything })).rejects.toThrow(
+      "only this workflow",
+    )
+    expect(await splitAffectedWorkflow(ctx, stays.problemId, leaves.id, { reach: everything })).toBeNull()
   })
 })
 
@@ -790,7 +798,9 @@ describe("problem actions", () => {
     expect((await read(a.id)).status).toBe("open")
     expect((await read(b.id)).status).toBe("resolved")
     const elsewhere = await row()
-    expect(await applyProblemAction(ctx, a.problemId, "resolve", { affectedWorkflowId: elsewhere.id })).toBeNull()
+    expect(
+      await applyProblemAction(ctx, a.problemId, "resolve", { reach: everything, affectedWorkflowId: elsewhere.id }),
+    ).toBeNull()
   })
 })
 
@@ -866,11 +876,11 @@ describe("a problem whose mute ended and that still fails", () => {
     const muted = await row({ status: "muted", mutedUntil: new Date(Date.now() + hour) })
     expect(await fail(muted, 1)).toMatchObject({ reason: null })
     const unmuted = await row({ status: "muted", mutedUntil: new Date(Date.now() + hour) })
-    await applyProblemAction(ctx, unmuted.problemId, "unmute")
+    await applyProblemAction(ctx, unmuted.problemId, "unmute", { reach: everything })
     expect(await fail(unmuted, 1)).toMatchObject({ reason: null })
     const resolved = await ended()
     await endMutes(ctx)
-    await applyProblemAction(ctx, resolved.problemId, "resolve")
+    await applyProblemAction(ctx, resolved.problemId, "resolve", { reach: everything })
     expect(await fail(resolved, 1)).toMatchObject({ reason: "regression" })
     expect(await fail(resolved, 2)).toMatchObject({ reason: null })
   })
@@ -879,7 +889,7 @@ describe("a problem whose mute ended and that still fails", () => {
 describe("the review's rare states", () => {
   it("Mute works again on a workflow whose mute ended before the job ended it", async () => {
     const p = await row({ status: "muted", mutedUntil: new Date(Date.now() - hour) })
-    const result = await applyProblemAction(ctx, p.problemId, "mute")
+    const result = await applyProblemAction(ctx, p.problemId, "mute", { reach: everything })
     expect(result?.receipt).toBeTruthy()
     expect((await read(p.id)).mutedUntil?.getTime()).toBeGreaterThan(Date.now())
   })
@@ -887,9 +897,9 @@ describe("the review's rare states", () => {
   it("a Telegram press acts on the Problem a Merge moved its workflows to, without a receipt", async () => {
     const into = await row()
     const from = await row()
-    await mergeProblems(ctx, from.problemId, into.problemId)
-    expect(await applyProblemAction(ctx, from.problemId, "resolve")).toBeNull()
-    const pressed = await applyProblemAction(ctx, from.problemId, "resolve", { fromMessage: true })
+    await mergeProblems(ctx, from.problemId, into.problemId, { reach: everything })
+    expect(await applyProblemAction(ctx, from.problemId, "resolve", { reach: everything })).toBeNull()
+    const pressed = await applyProblemAction(ctx, from.problemId, "resolve", { reach: everything, fromMessage: true })
     expect(pressed).toMatchObject({ problem: { id: into.problemId }, receipt: null })
     expect((await read(from.id)).status).toBe("resolved")
     expect((await read(into.id)).status).toBe("resolved")
@@ -902,6 +912,7 @@ describe("the review's rare states", () => {
     const failing = { ...ctx, audit: async () => Promise.reject(new Error("audit log unavailable")) } as Ctx
     await expect(
       applyProblemAction(failing, from.problemId, "reopen", {
+        reach: everything,
         fromMessage: true,
         audit: { actor: "telegram:ops", action: "Problem reopened", via: "telegram" },
       }),
@@ -913,7 +924,7 @@ describe("the review's rare states", () => {
     const other = await newInstance(`alias-${randomBytes(2).toString("hex")}`)
     const into = await row()
     const from = await row({ instanceId: other.id })
-    await mergeProblems(ctx, from.problemId, into.problemId)
+    await mergeProblems(ctx, from.problemId, into.problemId, { reach: everything })
     await deleteInstance(ctx, other.id)
     expect(await readProblem(from.problemId)).toMatchObject({ mergedInto: into.problemId })
   })
@@ -925,7 +936,10 @@ describe("the review's rare states", () => {
     const receipt = await act(stays, "reopen")
     await deleteInstance(ctx, other.id)
     expect(await ctx.db.select().from(affectedWorkflows).where(eq(affectedWorkflows.id, leaves.id))).toEqual([])
-    expect(await undoProblemAction(ctx, stays.problemId, receipt.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, stays.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
   })
 
   it("a Split whose audit row cannot be written is not saved", async () => {
@@ -934,6 +948,7 @@ describe("the review's rare states", () => {
     const failing = { ...ctx, audit: async () => Promise.reject(new Error("audit log unavailable")) } as Ctx
     await expect(
       splitAffectedWorkflow(failing, a.problemId, b.id, {
+        reach: everything,
         audit: { actor: "admin", action: "Problem split", via: "web" },
       }),
     ).rejects.toThrow("audit log unavailable")
@@ -972,7 +987,7 @@ describe("undo of a problem action", () => {
         prior: [{ affectedWorkflowId: p.id, version: p.version + 1, state: state(p) }],
       })
 
-      const undone = await undoProblemAction(ctx, p.problemId, receipt.id)
+      const undone = await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })
       expect(undone.ok, action).toBe(true)
       const after = await read(p.id)
       expect(state(after), action).toEqual(state(p))
@@ -987,27 +1002,32 @@ describe("undo of a problem action", () => {
     const b = await row({ errorMessage: a.errorMessage, regression: true }, a.problemId)
     const receipt = await act(a, "resolve")
     expect(receipt.prior).toHaveLength(2)
-    expect((await undoProblemAction(ctx, a.problemId, receipt.id)).ok).toBe(true)
+    expect((await undoProblemAction(ctx, a.problemId, receipt.id, { reach: everything })).ok).toBe(true)
     expect(state(await read(a.id))).toEqual(state(a))
     expect(state(await read(b.id))).toEqual(state(b))
   })
 
   it("an action that finds everything already in that state changes nothing and gives no receipt", async () => {
     const p = await row({ status: "resolved", resolvedAt: new Date("2026-10-20T08:00:00Z") })
-    const result = await applyProblemAction(ctx, p.problemId, "resolve")
+    const result = await applyProblemAction(ctx, p.problemId, "resolve", { reach: everything })
     expect(result?.receipt).toBeNull()
     const after = await read(p.id)
     expect(state(after)).toEqual(state(p))
     expect(after.version).toBe(p.version)
-    expect(await applyProblemAction(ctx, "00000000-0000-4000-8000-000000000000", "resolve")).toBeNull()
+    expect(
+      await applyProblemAction(ctx, "00000000-0000-4000-8000-000000000000", "resolve", { reach: everything }),
+    ).toBeNull()
   })
 
   it("undoes once: a second Undo of the same receipt is refused and changes nothing", async () => {
     const p = await row()
     const receipt = await act(p, "resolve")
-    expect((await undoProblemAction(ctx, p.problemId, receipt.id)).ok).toBe(true)
+    expect((await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).ok).toBe(true)
     const once = await read(p.id)
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "receipt_used" })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "receipt_used",
+    })
     expect(await read(p.id)).toEqual(once)
   })
 
@@ -1015,8 +1035,8 @@ describe("undo of a problem action", () => {
     const p = await row()
     const receipt = await act(p, "mute")
     const results = await Promise.all([
-      undoProblemAction(ctx, p.problemId, receipt.id),
-      undoProblemAction(ctx, p.problemId, receipt.id),
+      undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything }),
+      undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything }),
     ])
     expect(results.filter((r) => r.ok)).toHaveLength(1)
     expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, error: "receipt_used" }])
@@ -1032,13 +1052,22 @@ describe("undo of a problem action", () => {
     const third = await act(p, "reopen")
     const current = await read(p.id)
 
-    expect(await undoProblemAction(ctx, p.problemId, first.id)).toEqual({ ok: false, error: "already_changed" })
-    expect(await undoProblemAction(ctx, p.problemId, second.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, p.problemId, first.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
+    expect(await undoProblemAction(ctx, p.problemId, second.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
     expect(await read(p.id)).toEqual(current)
 
-    expect((await undoProblemAction(ctx, p.problemId, third.id)).ok).toBe(true)
+    expect((await undoProblemAction(ctx, p.problemId, third.id, { reach: everything })).ok).toBe(true)
     expect((await read(p.id)).status).toBe("resolved")
-    expect(await undoProblemAction(ctx, p.problemId, second.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, p.problemId, second.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
   })
 
   it("is refused after a new failure reopened the resolved workflow as a regression", async () => {
@@ -1049,7 +1078,10 @@ describe("undo of a problem action", () => {
     const regressed = await read(p.id)
     expect(regressed).toMatchObject({ status: "open", regression: true })
 
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
     expect(await read(p.id)).toEqual(regressed)
   })
 
@@ -1069,7 +1101,7 @@ describe("undo of a problem action", () => {
       const counted = await read(p.id)
       expect(counted, action).toMatchObject({ status: acted.status, count: 1 })
 
-      expect(await undoProblemAction(ctx, p.problemId, receipt.id), action).toEqual({
+      expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything }), action).toEqual({
         ok: false,
         error: "already_changed",
       })
@@ -1082,19 +1114,25 @@ describe("undo of a problem action", () => {
     const whole = await act(p, "resolve")
     const one = await act(p, "reopen", true)
     await ingestExecution(ctx, instance, execution(`jn-${p.id}`, "joining", "N", p.errorMessage), { silent: true })
-    expect((await undoProblemAction(ctx, p.problemId, one.id)).ok).toBe(true)
-    expect(await undoProblemAction(ctx, p.problemId, whole.id)).toEqual({ ok: false, error: "already_changed" })
+    expect((await undoProblemAction(ctx, p.problemId, one.id, { reach: everything })).ok).toBe(true)
+    expect(await undoProblemAction(ctx, p.problemId, whole.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
   })
 
   it("is refused after another Problem was merged into it", async () => {
     const p = await row({ count: 1 })
     const from = await row({ count: 2 })
     const receipt = await act(p, "resolve")
-    await mergeProblems(ctx, from.problemId, p.problemId)
+    await mergeProblems(ctx, from.problemId, p.problemId, { reach: everything })
     const merged = await read(p.id)
     expect(merged).toMatchObject({ status: "resolved", count: 1 })
 
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
     expect(await read(p.id)).toEqual(merged)
   })
 
@@ -1102,15 +1140,21 @@ describe("undo of a problem action", () => {
     const p = await row()
     const into = await row()
     const receipt = await act(p, "mute")
-    await mergeProblems(ctx, p.problemId, into.problemId)
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "already_changed" })
+    await mergeProblems(ctx, p.problemId, into.problemId, { reach: everything })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
     expect((await readProblem(p.problemId))?.mergedInto).toBe(into.problemId)
 
     const a = await row()
     const b = await row({ errorMessage: a.errorMessage }, a.problemId)
     const own = await act(b, "resolve", true)
-    await splitAffectedWorkflow(ctx, a.problemId, b.id)
-    expect(await undoProblemAction(ctx, a.problemId, own.id)).toEqual({ ok: false, error: "already_changed" })
+    await splitAffectedWorkflow(ctx, a.problemId, b.id, { reach: everything })
+    expect(await undoProblemAction(ctx, a.problemId, own.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
   })
 
   it("is refused after the mute ended", async () => {
@@ -1121,7 +1165,10 @@ describe("undo of a problem action", () => {
     expect(unmuted).toMatchObject({ status: "open" })
     expect(unmuted.version).toBeGreaterThan(p.version)
 
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
     expect(await read(p.id)).toEqual(unmuted)
   })
 
@@ -1133,7 +1180,10 @@ describe("undo of a problem action", () => {
     const resolved = await read(p.id)
     expect(resolved.status).toBe("resolved")
 
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "already_changed" })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "already_changed",
+    })
     expect(await read(p.id)).toEqual(resolved)
   })
 
@@ -1143,11 +1193,13 @@ describe("undo of a problem action", () => {
     const receipt = await act(p, "resolve")
     const resolved = await read(p.id)
 
-    expect(await undoProblemAction(ctx, other.problemId, receipt.id)).toEqual({
+    expect(await undoProblemAction(ctx, other.problemId, receipt.id, { reach: everything })).toEqual({
       ok: false,
       error: "receipt_not_found",
     })
-    expect(await undoProblemAction(ctx, p.problemId, "00000000-0000-4000-8000-000000000000")).toEqual({
+    expect(
+      await undoProblemAction(ctx, p.problemId, "00000000-0000-4000-8000-000000000000", { reach: everything }),
+    ).toEqual({
       ok: false,
       error: "receipt_not_found",
     })
@@ -1155,7 +1207,10 @@ describe("undo of a problem action", () => {
       .update(problemReceipts)
       .set({ expiresAt: new Date(Date.now() - 1000) })
       .where(eq(problemReceipts.id, receipt.id))
-    expect(await undoProblemAction(ctx, p.problemId, receipt.id)).toEqual({ ok: false, error: "receipt_expired" })
+    expect(await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).toEqual({
+      ok: false,
+      error: "receipt_expired",
+    })
     expect(await read(p.id)).toEqual(resolved)
 
     const kept = await act(other, "resolve")
@@ -1171,7 +1226,7 @@ describe("undo of a problem action", () => {
     const receipt = await act(p, "mute")
     await ingestExecution(ctx, instance, exec, { silent: true })
     expect(await read(p.id)).toMatchObject({ status: "muted", count: 1, version: receipt.prior[0]?.version })
-    expect((await undoProblemAction(ctx, p.problemId, receipt.id)).ok).toBe(true)
+    expect((await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).ok).toBe(true)
   })
 })
 
@@ -1189,13 +1244,19 @@ describe("the audit row of a problem action", () => {
   it("is written with the action and with its Undo, naming the workflow or the Problem", async () => {
     const p = await row()
     const result = await applyProblemAction(ctx, p.problemId, "resolve", {
+      reach: everything,
       affectedWorkflowId: p.id,
       audit: { ...by, action: "Workflow resolved" },
     })
     const receipt = result?.receipt
     if (!receipt) throw new Error("no receipt")
     expect(
-      (await undoProblemAction(ctx, p.problemId, receipt.id, { audit: { ...by, action: "Problem action undone" } })).ok,
+      (
+        await undoProblemAction(ctx, p.problemId, receipt.id, {
+          reach: everything,
+          audit: { ...by, action: "Problem action undone" },
+        })
+      ).ok,
     ).toBe(true)
     const rows = await ctx.db
       .select()
@@ -1206,7 +1267,7 @@ describe("the audit row of a problem action", () => {
       { actor: "admin", via: "web", action: "Workflow resolved" },
       { actor: "admin", via: "web", action: "Problem action undone", details: { action: "resolve", status: "open" } },
     ])
-    await applyProblemAction(ctx, p.problemId, "mute", { audit: { ...by, action: "Problem muted" } })
+    await applyProblemAction(ctx, p.problemId, "mute", { reach: everything, audit: { ...by, action: "Problem muted" } })
     const whole = await ctx.db
       .select()
       .from(auditLog)
@@ -1217,7 +1278,10 @@ describe("the audit row of a problem action", () => {
   it("saves neither the action nor its receipt when it cannot be written", async () => {
     const p = await row()
     await expect(
-      applyProblemAction(failing(), p.problemId, "mute", { audit: { ...by, action: "Problem muted" } }),
+      applyProblemAction(failing(), p.problemId, "mute", {
+        reach: everything,
+        audit: { ...by, action: "Problem muted" },
+      }),
     ).rejects.toThrow("audit log unavailable")
     expect(await read(p.id)).toEqual(p)
     expect(await receiptsOf(p.problemId)).toHaveLength(0)
@@ -1228,10 +1292,13 @@ describe("the audit row of a problem action", () => {
     const receipt = await act(p, "resolve")
     const resolved = await read(p.id)
     await expect(
-      undoProblemAction(failing(), p.problemId, receipt.id, { audit: { ...by, action: "Problem action undone" } }),
+      undoProblemAction(failing(), p.problemId, receipt.id, {
+        reach: everything,
+        audit: { ...by, action: "Problem action undone" },
+      }),
     ).rejects.toThrow("audit log unavailable")
     expect(await read(p.id)).toEqual(resolved)
     expect((await receiptsOf(p.problemId))[0]?.usedAt).toBeNull()
-    expect((await undoProblemAction(ctx, p.problemId, receipt.id)).ok).toBe(true)
+    expect((await undoProblemAction(ctx, p.problemId, receipt.id, { reach: everything })).ok).toBe(true)
   })
 })

@@ -98,6 +98,10 @@ _Avoid_: account (except for the sign-in credentials themselves), member
 What a user may do. A Viewer reads. An Operator also runs instance backups, problem actions, refreshes and workflow syncs. An Admin does everything, including users, settings, restores and agents.
 _Avoid_: permission, group
 
+**Instance access**:
+The n8n instances an Operator or Viewer sees and acts on: all of them, including later ones, or a list an admin chooses. An Admin always reaches every instance. A Problem that also affects other instances shows such a user only their part.
+_Avoid_: scope, tenant
+
 **Invite**:
 A link an admin sends by email or copies, with which a new user chooses a password. It works once, for 72 hours, and only until the user has a password.
 _Avoid_: invitation code, one-time password

@@ -13,6 +13,7 @@ import { overviewRoutes } from "./routes/overview.ts"
 import { sessionRoutes } from "./routes/session.ts"
 import { settingsRoutes } from "./routes/settings.ts"
 import { setupRoutes } from "./routes/setup.ts"
+import { usersRoutes } from "./routes/users.ts"
 
 export type AppOptions = {
   webDir?: string
@@ -48,6 +49,7 @@ export function createApp(ctx: Ctx, { webDir, sharedAssetsDir, mounts = [] }: Ap
   app.route("/api/settings", settingsRoutes(ctx))
   app.route("/api/admin", adminRoutes(ctx))
   app.route("/api/overview", overviewRoutes(ctx))
+  app.route("/api/users", usersRoutes(ctx))
   for (const { path, router } of mounts) app.route(path, router)
 
   app.all("/api/*", (c) => c.json({ error: "not_found" }, 404))

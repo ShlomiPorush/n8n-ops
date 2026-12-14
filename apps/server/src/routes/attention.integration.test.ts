@@ -17,6 +17,7 @@ import {
   problems,
   workers,
 } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { attention, PROBLEMS_SHOWN } from "./overview.ts"
 
@@ -157,7 +158,14 @@ beforeAll(async () => {
 
   const [token] = await database.db
     .insert(apiTokens)
-    .values({ name: "ops-bot", kind: "rest", prefix: "nops_x", tokenHash: "t-1", canRequestAccess: true })
+    .values({
+      userId: await tokenOwner(database.db),
+      name: "ops-bot",
+      kind: "rest",
+      prefix: "nops_x",
+      tokenHash: "t-1",
+      canRequestAccess: true,
+    })
     .returning()
   if (!token) throw new Error("no token")
   const [request] = await database.db

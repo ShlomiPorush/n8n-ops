@@ -7,6 +7,7 @@ import { moveTracker } from "@/app/search-move"
 import { settingsGroups } from "@/app/settings-sections"
 import { api } from "@/lib/api"
 import { inertBeside } from "@/lib/inert"
+import { useRights } from "@/lib/me"
 import { n, plural } from "@/lib/numbers"
 import { useNavigateFromOverlay, useOverlayHistory } from "@/lib/overlay-history"
 import { instancesText, isSingle, type ProblemRow, problemTitle } from "@/lib/problems"
@@ -257,15 +258,18 @@ export function GlobalSearch({
     if (sheet) input.current?.focus()
   }, [sheet])
 
+  const { admin } = useRights()
+  const kinds = admin ? KINDS : KINDS.filter((k) => k.key !== "settings")
   const local = React.useMemo(() => searchLocal(q, pages), [q, pages])
   const server = useServerSearch(q, open)
   const results: Partial<Record<Kind, Found>> = {
     pages: { items: local.pages, state: "ready", total: local.pages.length },
-    settings: { items: local.settings, state: "ready", total: local.settings.length },
+    settings: admin ? { items: local.settings, state: "ready", total: local.settings.length } : undefined,
     ...server,
   }
 
-  const shown: { kind: Kind; options: Item[]; more: number }[] = KINDS.filter((k) => kind === "all" || k.key === kind)
+  const shown: { kind: Kind; options: Item[]; more: number }[] = kinds
+    .filter((k) => kind === "all" || k.key === kind)
     .map((k) => {
       const f = results[k.key]
       const cap = kind === "all" ? SUMMARY : LIMIT
@@ -306,7 +310,7 @@ export function GlobalSearch({
     openResult(item, clear)
     onClose?.()
   }
-  const tabs: (Kind | "all")[] = ["all", ...KINDS.map((k) => k.key)]
+  const tabs: (Kind | "all")[] = ["all", ...kinds.map((k) => k.key)]
   const stepKind = (by: number) => {
     const next = tabs[(tabs.indexOf(kind) + by + tabs.length) % tabs.length] ?? "all"
     setKind(next)

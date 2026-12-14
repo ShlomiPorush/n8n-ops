@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessCalls, accessRequestInstances, accessRequests, apiTokens, instances } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
 import { restRoutes } from "../routes/agent.ts"
@@ -89,7 +90,14 @@ beforeAll(async () => {
   } as unknown as Ctx
   const [token] = await ctx.db
     .insert(apiTokens)
-    .values({ name: "release-bot", kind: "rest", prefix: "nops_r", tokenHash: sha256(secret), canRequestAccess: true })
+    .values({
+      userId: await tokenOwner(ctx.db),
+      name: "release-bot",
+      kind: "rest",
+      prefix: "nops_r",
+      tokenHash: sha256(secret),
+      canRequestAccess: true,
+    })
     .returning()
   const [instance] = await ctx.db
     .insert(instances)
@@ -229,7 +237,14 @@ describe("releasing access with a summary", () => {
     const { id } = await approved()
     const [other] = await ctx.db
       .insert(apiTokens)
-      .values({ name: "other-bot", kind: "rest", prefix: "nops_o", tokenHash: `other-${id}`, canRequestAccess: true })
+      .values({
+        userId: await tokenOwner(ctx.db),
+        name: "other-bot",
+        kind: "rest",
+        prefix: "nops_o",
+        tokenHash: `other-${id}`,
+        canRequestAccess: true,
+      })
       .returning()
     await expect(releaseAccess(ctx, other?.id ?? "", id, "Not mine")).rejects.toMatchObject({ code: "not_found" })
     const row = await stored(id)
@@ -354,10 +369,12 @@ describe("calls made with the access", () => {
 
   it("made before the upgrade are counted by it", async () => {
     const database = await freshDatabase(migrationsUpTo("0021_restore_versions"))
-    const [token] = await database.db
-      .insert(apiTokens)
-      .values({ name: "old-bot", kind: "rest", prefix: "nops_x", tokenHash: "old-1" })
-      .returning()
+    await database.db.execute(
+      sql`INSERT INTO auth_user (id, name, email) VALUES ('owner', 'owner', 'owner@n8n-ops.local')`,
+    )
+    const [token] = await database.db.execute<{ id: string }>(
+      sql`INSERT INTO api_tokens (name, kind, prefix, token_hash) VALUES ('old-bot', 'rest', 'nops_x', 'old-1') RETURNING id`,
+    )
     const [instance] = await database.db
       .insert(instances)
       .values({ name: "old-n8n", baseUrl: "http://n8n:5678", apiKeyEnc: "x" })

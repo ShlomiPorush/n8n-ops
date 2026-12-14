@@ -37,6 +37,7 @@ import { useMediaQuery } from "@/hooks/use-mobile"
 import { useApi, useApiMutation } from "@/lib/api"
 import { SPLIT_QUERY } from "@/lib/behavior"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { formatSize, n, plural } from "@/lib/numbers"
 import type { RestoreView } from "@/lib/restore"
 import { formatClock, formatClockAt, formatDay, formatTime, isoTime, useTimeFormat } from "@/lib/time"
@@ -117,6 +118,7 @@ export function BackupsPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const data = useApi<Summary>("/backups", { refetchInterval: 10_000 })
+  const { admin, act } = useRights()
   const beside = useMediaQuery(SPLIT_QUERY)
   const view = loadView(data)
   const w = useTimeFormat()
@@ -180,7 +182,12 @@ export function BackupsPage() {
             : "Every backup is encrypted with your backup public key before it is written. Click an instance for its history and restore."
         }
       />
-      {s && !s.configured && (
+      {s && !s.configured && !admin && (
+        <Locked title="Backups are not set up">
+          An admin adds a backup destination and a backup key. Until then, no backup is written.
+        </Locked>
+      )}
+      {s && !s.configured && admin && (
         <Locked
           title="Backups are not set up"
           to={enabled.length ? "/settings/keys" : "/settings/destinations"}
@@ -237,7 +244,7 @@ export function BackupsPage() {
                 <span className="text-body font-normal text-muted-foreground">none on</span>
               )
             }
-            to="/settings/destinations"
+            to={admin ? "/settings/destinations" : undefined}
           />
         </Kpis>
       )}
@@ -327,7 +334,7 @@ export function BackupsPage() {
                   s?.configured &&
                   (!r.backup ? (
                     <span className="text-small text-muted-foreground">Backup is not chosen</span>
-                  ) : nowhere ? (
+                  ) : !(r.id === "self" ? admin : act) ? null : nowhere ? (
                     <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
                       {button}
                       <span id={`run-reason-${r.id}`} className="text-small text-muted-foreground">
@@ -454,6 +461,7 @@ function Copies({ copies }: { copies: Copy[] }) {
 
 function BackupHistory({ id, name }: { id: string; name: string }) {
   useCrumb(name || null)
+  const { admin } = useRights()
   const runs = useApi<Run[]>(`/backups/${id}/runs`, { refetchInterval: 5_000 })
   const navigate = useNavigate()
   const list = runs.data ?? []
@@ -540,14 +548,14 @@ function BackupHistory({ id, name }: { id: string; name: string }) {
                   {r.sizeBytes === null ? <NoValue /> : formatSize(r.sizeBytes)}
                 </TableCell>
                 <TableCell className="text-end align-top">
-                  {restorable(r) && id !== "self" && (
+                  {admin && restorable(r) && id !== "self" && (
                     <Button size="sm" onClick={() => navigate(`/backups/${id}/runs/${r.id}`)}>
                       <RotateCcw /> Restore
                     </Button>
                   )}
                 </TableCell>
               </TableRow>,
-              r.proxyFix && (
+              admin && r.proxyFix && (
                 <TableRow key={`${r.id}-fix`}>
                   <TableCell colSpan={6} className="whitespace-normal">
                     <ProxyFixBlock fix={r.proxyFix} refresh={[`/backups/${id}/runs`]} />
@@ -564,7 +572,7 @@ function BackupHistory({ id, name }: { id: string; name: string }) {
           <Copyable value="age -d -i key.txt file.dump.age | pg_restore -d …" label="Copy command" />.
         </p>
       )}
-      {id !== "self" && <RecentRestores instanceId={id} />}
+      {admin && id !== "self" && <RecentRestores instanceId={id} />}
     </div>
   )
 }

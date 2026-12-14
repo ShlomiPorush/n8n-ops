@@ -23,6 +23,7 @@ import { UPLOAD_DEADLINE_MS } from "./routes/worker-api.ts"
 import { settleCompactions } from "./services/database.ts"
 import { lead } from "./services/leader.ts"
 import { endMutes } from "./services/problems.ts"
+import { registerInviteLinks } from "./services/users.ts"
 
 const config = loadConfig()
 const log = consoleLogger
@@ -70,6 +71,7 @@ ctx.agents = createAgentConnect(ctx, {
   storeDb: storeDatabase.db,
 })
 onTwoFactorReset(accountResetHooks(ctx))
+registerInviteLinks()
 await ctx.agents.reconcile()
 
 await ctx.settings.loadDesign()

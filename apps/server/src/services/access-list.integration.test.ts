@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { type AccessStatus, accessRequests, apiTokens } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { listAccess, listEndedAccess, MAX_ENDED_LISTED } from "./access.ts"
 
@@ -43,6 +44,7 @@ describe("the Access list", () => {
     const [token] = await ctx.db
       .insert(apiTokens)
       .values({
+        userId: await tokenOwner(ctx.db),
         name: "list-bot",
         kind: "rest",
         prefix: "nops_r",
@@ -119,6 +121,7 @@ describe("the pages of ended requests", () => {
     const [token] = await ctx.db
       .insert(apiTokens)
       .values({
+        userId: await tokenOwner(ctx.db),
         name: "pages-bot",
         kind: "rest",
         prefix: "nops_r",

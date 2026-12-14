@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { affectedWorkflows, apiTokens, failures, instances, problems } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -243,9 +244,13 @@ describe("the Problems list", () => {
 
   it("answers the agents' REST call with `{ data: [...] }`, a bare list and no total", async () => {
     const token = `n8nops_rest_${randomBytes(16).toString("hex")}`
-    await database.db
-      .insert(apiTokens)
-      .values({ name: "list test", kind: "rest", prefix: token.slice(0, 12), tokenHash: sha256(token) })
+    await database.db.insert(apiTokens).values({
+      userId: await tokenOwner(database.db),
+      name: "list test",
+      kind: "rest",
+      prefix: token.slice(0, 12),
+      tokenHash: sha256(token),
+    })
     const res = await restRoutes(ctx).request("/problems?status=open&limit=3", {
       headers: { authorization: `Bearer ${token}` },
     })

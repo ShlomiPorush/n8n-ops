@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessCalls, accessRequestInstances, accessRequests, apiTokens, auditLog, instances } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -139,6 +140,7 @@ async function agent() {
   const [token] = await ctx.db
     .insert(apiTokens)
     .values({
+      userId: await tokenOwner(ctx.db),
       name: `multi-bot-${seq}`,
       kind: "rest",
       prefix: "nops_r",
@@ -715,10 +717,10 @@ describe("Approve in Telegram", () => {
 describe("the upgrade to requests for several instances", () => {
   it("moves every request, in every state, to one instance, keeps keys and calls, and old buttons still work", async () => {
     const old = await freshDatabase(migrationsUpTo("0022_access_summary"))
-    const [token] = await old.db
-      .insert(apiTokens)
-      .values({ name: "old-bot", kind: "rest", prefix: "nops_x", tokenHash: `old-${randomBytes(4).toString("hex")}` })
-      .returning()
+    await old.db.execute(sql`INSERT INTO auth_user (id, name, email) VALUES ('owner', 'owner', 'owner@n8n-ops.local')`)
+    const [token] = await old.db.execute<{ id: string }>(
+      sql`INSERT INTO api_tokens (name, kind, prefix, token_hash) VALUES ('old-bot', 'rest', 'nops_x', ${`old-${randomBytes(4).toString("hex")}`}) RETURNING id`,
+    )
     const [instance] = await old.db
       .insert(instances)
       .values({

@@ -66,6 +66,7 @@ import { loadsByScrolling } from "@/lib/access-history"
 import { ApiError, useApi, useApiMutation } from "@/lib/api"
 import { addEntries } from "@/lib/entries"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { counts, n, plural } from "@/lib/numbers"
 import { formatTime, useTimeFormat } from "@/lib/time"
 import { useAccessHistory } from "@/lib/use-access-history"
@@ -126,6 +127,7 @@ type AccessDetail = AccessRow & {
 
 export function AccessPage() {
   const { id } = useParams()
+  const { admin } = useRights()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const view = params.get("view") === "all" ? "all" : "open"
@@ -170,11 +172,13 @@ export function AccessPage() {
         title="Agent Access"
         live={rows}
         actions={
-          <Button asChild>
-            <Link to="/agents">
-              <Plug /> Connected Agents
-            </Link>
-          </Button>
+          admin && (
+            <Button asChild>
+              <Link to="/agents">
+                <Plug /> Connected Agents
+              </Link>
+            </Button>
+          )
         }
         description={
           rows.data
@@ -392,7 +396,8 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
   const label = instanceLabel(r.instances)
   const granted = grantedNames(r.instances)
   const agent = r.token
-  const editing = r.status === "pending" && r.editor !== undefined
+  const { admin } = useRights()
+  const editing = admin && r.status === "pending" && r.editor !== undefined
   const editor = useApprovalEdit(r)
   const settings = useApi<{ maxMinutes?: number }>(editing ? "/settings/access" : null)
   const maxMinutes = settings.data?.maxMinutes
@@ -481,7 +486,7 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
         </p>
         {r.status === "pending" && <Notified r={r} />}
         <div className="flex flex-wrap items-center gap-2">
-          {r.status === "pending" && (
+          {admin && r.status === "pending" && (
             <>
               <BusyButton
                 variant="primary"
@@ -519,7 +524,7 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
               )}
             </>
           )}
-          {r.status === "approved" && (
+          {admin && r.status === "approved" && (
             <BusyButton
               variant="danger"
               icon={Ban}

@@ -13,6 +13,22 @@ export function sessionRoutes(ctx: Ctx) {
 
   app.get("/", requireUser(ctx, { allowWithoutTotp: true }), (c) => c.json(c.get("session")))
 
+  app.get("/me", requireUser(ctx, { allowWithoutTotp: true }), async (c) => {
+    const actor = c.get("actor")
+    if (actor.kind !== "user") return c.json({ error: "forbidden" }, 403)
+    const { design, timezone, dateFormat, timeFormat } = await ctx.settings.get("general")
+    return c.json({
+      id: actor.id,
+      username: actor.username,
+      role: actor.role,
+      twoFactor: actor.twoFactorEnabled,
+      design,
+      timezone,
+      dateFormat,
+      timeFormat,
+    })
+  })
+
   app.post(
     "/activity",
     async (c, next) => {

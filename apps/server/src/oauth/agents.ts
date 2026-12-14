@@ -4,6 +4,7 @@ import { and, eq, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm"
 import { type Ctx, changed } from "../context.ts"
 import type { Db } from "../db/client.ts"
 import { agentConsent, apiTokens, session, user } from "../db/schema.ts"
+import { ownerMayUseAgents } from "../http/middleware.ts"
 import { tokenActor } from "../http/types.ts"
 import type { AuditVia } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
@@ -16,8 +17,19 @@ import { type AgentProvider, createAgentProvider, resources, SCOPES } from "./pr
 import { servedSkillVersion } from "./skill.ts"
 import { cancelWaiting, deleteGrant, grantAlive, storeAdapter, sweepOrphanGrants, sweepStore } from "./store.ts"
 
-export type EndReason = "revoked" | "unused" | "cut" | "unfinished" | "address" | "all" | "off" | "identity" | "account"
+export type EndReason =
+  | "revoked"
+  | "unused"
+  | "cut"
+  | "unfinished"
+  | "address"
+  | "all"
+  | "off"
+  | "identity"
+  | "account"
+  | "rights"
 const endText: Record<EndReason, string> = {
+  rights: "the account that approved it was disabled or lost the rights",
   revoked: "revoked",
   unused: "not used for the idle period",
   cut: "a used refresh token came back, or the agent disconnected",
@@ -106,20 +118,51 @@ async function endEveryIn(ctx: Ctx, tx: Tx, reason: EndReason, who: Who) {
   return rows.length
 }
 
+export async function endAgentsOf(ctx: Ctx, tx: Tx, userId: string, reason: EndReason, who: Who) {
+  await gateExclusive(tx)
+  const agents = await tx
+    .select({ id: apiTokens.id })
+    .from(apiTokens)
+    .where(and(eq(apiTokens.kind, "agent"), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
+  for (const r of agents) await endIn(ctx, tx, { id: r.id }, reason, who)
+  return agents.length
+}
+
+export async function endConnectionsOf(ctx: Ctx, tx: Tx, userId: string, reason: EndReason, who: Who) {
+  const agents = await endAgentsOf(ctx, tx, userId, reason, who)
+  const manual = await tx
+    .update(apiTokens)
+    .set({ revokedAt: new Date(), endReason: reason })
+    .where(and(eq(apiTokens.userId, userId), ne(apiTokens.kind, "agent"), isNull(apiTokens.revokedAt)))
+    .returning({ id: apiTokens.id, name: apiTokens.name })
+  for (const row of manual) {
+    await ctx.audit(
+      { actor: who.by, action: "API token revoked", target: `${row.name} (${endText[reason]})`, via: who.via },
+      tx,
+    )
+    await revokeAccessOfToken(ctx, row.id, who, tx)
+  }
+  return agents + manual.length
+}
+
 export function accountResetHooks(ctx: Ctx) {
+  const endOwn = async (actor: string, userId: string, alsoIn?: (tx: Tx) => Promise<void>) => {
+    const ended = await ctx.db.transaction(async (tx) => {
+      const count = await endAgentsOf(ctx, tx, userId, "identity", { by: actor, via: "web" })
+      await alsoIn?.(tx)
+      return count
+    })
+    if (ended) changed(ctx, "access", "overview")
+  }
   return {
     async before({ actor, userId, sessionId }: { actor: string; userId: string; sessionId: string }) {
-      await endEveryConnection(ctx, "identity", { by: actor, via: "web" }, async (tx) => {
+      await endOwn(actor, userId, async (tx) => {
         await tx.delete(session).where(and(eq(session.userId, userId), ne(session.id, sessionId)))
       })
     },
-    async after({ actor }: { actor: string }) {
+    async after({ actor, userId }: { actor: string; userId: string }) {
       try {
-        const left = await ctx.db.transaction(async (tx) => {
-          await gateExclusive(tx)
-          return liveConnections(tx)
-        })
-        if (left.length) await endEveryConnection(ctx, "identity", { by: actor, via: "web" })
+        await endOwn(actor, userId)
       } catch (e) {
         ctx.log.error("could not end the agent connections left after a two-factor reset", {
           error: (e as Error).message,
@@ -182,7 +225,7 @@ export function createAgentConnect(
     approve: boolean
     accountId: string
     issuer: string
-    record: Omit<Parameters<typeof connected>[1], "grantId" | "issuer">
+    record: Omit<Parameters<typeof connected>[1], "grantId" | "issuer" | "userId">
     makeGrant: () => Promise<string>
   }): Promise<{ kind: "gone" } | { kind: "denied" } | { kind: "approved"; grantId: string }> {
     const on = await enabled()
@@ -218,12 +261,13 @@ export function createAgentConnect(
       }
       if (!on || issuer !== input.issuer) return { kind: "gone" as const }
       const [account] = await tx
-        .select({ twoFactorEnabled: user.twoFactorEnabled })
+        .select({ twoFactorEnabled: user.twoFactorEnabled, role: user.role, banned: user.banned })
         .from(user)
-        .where(eq(user.id, input.accountId))
-      if (!account?.twoFactorEnabled) return { kind: "gone" as const }
+        .innerJoin(session, eq(session.userId, user.id))
+        .where(and(eq(user.id, input.accountId), eq(session.id, input.sessionId), isNull(session.endedReason)))
+      if (!account?.twoFactorEnabled || !ownerMayUseAgents(account)) return { kind: "gone" as const }
       const grantId = await input.makeGrant()
-      await connected(tx, { ...input.record, issuer: input.issuer, grantId })
+      await connected(tx, { ...input.record, issuer: input.issuer, grantId, userId: input.accountId })
       return { kind: "approved" as const, grantId }
     })
   }
@@ -302,11 +346,15 @@ export function createAgentConnect(
       return invalid
     }
     const [account] = await ctx.db
-      .select({ twoFactorEnabled: user.twoFactorEnabled })
+      .select({ twoFactorEnabled: user.twoFactorEnabled, role: user.role, banned: user.banned })
       .from(user)
-      .where(eq(user.id, String(at.accountId)))
-    if (!account) {
+      .where(eq(user.id, row.userId))
+    if (!account || String(at.accountId) !== row.userId) {
       await end({ id: row.id }, "account", SYSTEM)
+      return invalid
+    }
+    if (!ownerMayUseAgents(account)) {
+      await end({ id: row.id }, "rights", SYSTEM)
       return invalid
     }
     if (!account.twoFactorEnabled) {
@@ -338,6 +386,7 @@ export function createAgentConnect(
       via: "browser" | "code"
       redirectHost: string | null
       approvedBy: string
+      userId: string
     },
   ) {
     const [row] = await tx
@@ -354,6 +403,7 @@ export function createAgentConnect(
         connectedVia: input.via,
         redirectHost: input.redirectHost,
         approvedBy: input.approvedBy,
+        userId: input.userId,
       })
       .returning()
     await ctx.audit(

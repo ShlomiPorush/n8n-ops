@@ -49,6 +49,7 @@ import { Tip } from "@/components/ui/tooltip"
 import { api, describeError, queryClient, useApi, useApiMutation } from "@/lib/api"
 import { activeWith, type PickedInstance } from "@/lib/instance-setup"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { counts, errorRate, n, plural } from "@/lib/numbers"
 import { cn } from "@/lib/utils"
 
@@ -129,7 +130,8 @@ export function WorkflowsPage() {
   const data = useApi<MapData>(`/workflows?${query}`, { keepRows: true })
   const view = loadView(data)
   const instances = useApi<{ instances: PickedInstance[] }>("/instances")
-  const movable = new Set(activeWith(instances.data?.instances, "move").map((i) => i.id))
+  const { admin, act } = useRights()
+  const movable = new Set(admin ? activeWith(instances.data?.instances, "move").map((i) => i.id) : [])
   const sync = useApiMutation<void>("POST", "/workflows/sync", {
     invalidate: [`/workflows?${query}`],
     success: "Workflow map refreshed",
@@ -164,9 +166,11 @@ export function WorkflowsPage() {
           : "Every workflow on every instance, refreshed as often as Settings → Instance Defaults says. Duplicates and unused instances help consolidate."
       }
       actions={
-        <BusyButton icon={RefreshCw} busyLabel="Reading instances…" run={() => sync.mutateAsync()}>
-          Refresh now
-        </BusyButton>
+        act && (
+          <BusyButton icon={RefreshCw} busyLabel="Reading instances…" run={() => sync.mutateAsync()}>
+            Refresh now
+          </BusyButton>
+        )
       }
     >
       {ins && (

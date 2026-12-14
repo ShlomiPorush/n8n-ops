@@ -1,3 +1,4 @@
+import { Hono } from "hono"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Ctx } from "../context.ts"
 import { defaults, type SectionName, sections } from "../lib/settings.ts"
@@ -29,7 +30,7 @@ function fakeCtx() {
         api: {
           getSession: async () => ({
             session: { id: "s1" },
-            user: { id: "u1", username: "operator", twoFactorEnabled: true },
+            user: { id: "u1", username: "operator", role: "admin", twoFactorEnabled: true },
           }),
         },
       },
@@ -41,7 +42,7 @@ function fakeCtx() {
 }
 
 const post = (path: string, headers: Record<string, string>, body: unknown = { table: "worker_jobs" }) =>
-  adminRoutes(fakeCtx()).request(`http://ops.example.com${path}`, {
+  new Hono().route("/api/admin", adminRoutes(fakeCtx())).request(`http://ops.example.com/api/admin${path}`, {
     method: "POST",
     headers,
     body: typeof body === "string" ? body : JSON.stringify(body),

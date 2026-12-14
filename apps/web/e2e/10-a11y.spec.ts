@@ -126,6 +126,7 @@ for (const [name, path, ready] of [
         .getByText(/^Last seen/)
         .or(text("No workers yet.")),
   ],
+  ["Users", "/users", rows],
   ["Audit", "/audit", () => rows().or(text("Nothing recorded yet."))],
   ["Account", "/account", () => page.getByRole("heading", { name: "Sign-In" })],
   ["Settings, General", "/settings/general", () => field("Public URL")],

@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessCalls, accessRequests, apiTokens, instances } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -140,6 +141,7 @@ async function access(names: string[]) {
   const [token] = await ctx.db
     .insert(apiTokens)
     .values({
+      userId: await tokenOwner(ctx.db),
       name: `proxy-bot-${seq}`,
       kind: "rest",
       prefix: "nops_r",

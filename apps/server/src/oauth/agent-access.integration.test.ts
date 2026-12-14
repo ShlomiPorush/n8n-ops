@@ -11,7 +11,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { createAuth, onTwoFactorReset } from "../auth/auth.ts"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
-import { accessRequests, agentConsent, agentState, apiTokens, auditLog, oauthStore, user } from "../db/schema.ts"
+import {
+  accessRequests,
+  agentConsent,
+  agentState,
+  apiTokens,
+  auditLog,
+  session as authSession,
+  oauthStore,
+  user,
+} from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings, writeSection } from "../lib/settings.ts"
@@ -31,7 +41,7 @@ const admin = postgres(adminUrl, { max: 1, onnotice: () => {} })
 const made: string[] = []
 const open: Database[] = []
 const issuer = "http://localhost:8080"
-const owner = { id: "u1", name: "owner", email: "owner@n8n-ops.local", twoFactorEnabled: true }
+const owner = { id: "u1", name: "owner", email: "owner@n8n-ops.local", twoFactorEnabled: true, role: "admin" as const }
 const pages = {
   codeInput: (form: string) => form,
   codeConfirm: (form: string) => form,
@@ -74,6 +84,12 @@ function contextOf(database: Database): Ctx {
 
 const value = () => randomBytes(32).toString("base64url")
 
+const signedIn = (ctx: Ctx, id: string) =>
+  ctx.db
+    .insert(authSession)
+    .values({ id, token: id, userId: owner.id, expiresAt: new Date(Date.now() + 3_600_000) })
+    .onConflictDoNothing()
+
 afterAll(async () => {
   for (const d of open) await d.close()
   for (const db of made) await admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`)
@@ -89,7 +105,7 @@ describe("the migration to hashed token storage", () => {
       await before.db
         .insert(oauthStore)
         .values({ type, id, payload: { jti: id, kind: type, grantId: "g1" }, grantId: "g1" })
-    await before.db.insert(user).values({ id: "u1", name: "owner", email: "owner@n8n-ops.local" })
+    await before.db.execute(sql`INSERT INTO auth_user (id, name, email) VALUES ('u1', 'owner', 'owner@n8n-ops.local')`)
     await before.migrate(folder)
 
     const rows = await before.db.select().from(oauthStore)
@@ -166,9 +182,11 @@ describe("the token store", () => {
 })
 
 async function connection(ctx: Ctx, extra: Partial<typeof apiTokens.$inferInsert> = {}) {
+  await ctx.db.insert(user).values(owner).onConflictDoNothing()
   const [row] = await ctx.db
     .insert(apiTokens)
     .values({
+      userId: owner.id,
       name: "Agents on test",
       kind: "agent",
       prefix: "agent",
@@ -248,7 +266,7 @@ describe("the check on every call", () => {
     ctx = contextOf(database)
     await ctx.settings.set("general", { ...(await ctx.settings.get("general")), publicUrl: issuer })
     await ctx.settings.set("agents", { enabled: true, idleDays: 30 })
-    await ctx.db.insert(user).values(owner)
+    await ctx.db.insert(user).values(owner).onConflictDoNothing()
     agents = createAgentConnect(ctx, { cookieKeys: [value()] })
     ctx.agents = agents
   })
@@ -292,14 +310,26 @@ describe("the check on every call", () => {
     expect((await agents.verify(recent.token, "rest")).ok).toBe(true)
   })
 
-  it("ends a connection whose approving account is gone", async () => {
-    const { token, row } = await connected()
-    await ctx.db.update(user).set({ id: "u-gone" }).where(eq(user.id, "u1"))
-    try {
-      expect((await agents.verify(token, "rest")).ok).toBe(false)
-      expect((await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, row.id)))[0]?.endReason).toBe("account")
-    } finally {
-      await ctx.db.update(user).set({ id: "u1" }).where(eq(user.id, "u-gone"))
+  it("ends a connection whose grant belongs to another account than the one that owns it", async () => {
+    await ctx.db
+      .insert(user)
+      .values({ ...owner, id: "u2", email: "second@n8n-ops.local" })
+      .onConflictDoNothing()
+    const { token, row } = await connected({ userId: "u2" })
+    expect((await agents.verify(token, "rest")).ok).toBe(false)
+    expect((await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, row.id)))[0]?.endReason).toBe("account")
+  })
+
+  it("ends a connection whose owner was disabled or is no longer an admin", async () => {
+    for (const change of [{ banned: true }, { role: "operator" as const }]) {
+      const { token, row } = await connected()
+      await ctx.db.update(user).set(change).where(eq(user.id, "u1"))
+      try {
+        expect((await agents.verify(token, "rest")).ok).toBe(false)
+        expect((await ctx.db.select().from(apiTokens).where(eq(apiTokens.id, row.id)))[0]?.endReason).toBe("rights")
+      } finally {
+        await ctx.db.update(user).set({ banned: false, role: "admin" }).where(eq(user.id, "u1"))
+      }
     }
   })
 
@@ -338,7 +368,7 @@ describe("the REST API's policy check", () => {
     agentRow = await connection(ctx, { canRequestAccess: false, scopes: ["ops:read"] })
     await ctx.db
       .insert(apiTokens)
-      .values({ name: "script", kind: "rest", prefix: "nops_api", tokenHash: sha256(manualSecret) })
+      .values({ userId: owner.id, name: "script", kind: "rest", prefix: "nops_api", tokenHash: sha256(manualSecret) })
     ctx.agents = {
       verify: async (token: string) =>
         token === agentSecret
@@ -498,7 +528,7 @@ describe("making and ending connections against each other", () => {
     const ctx = contextOf(main)
     await ctx.settings.set("general", { ...(await ctx.settings.get("general")), publicUrl: issuer })
     await ctx.settings.set("agents", { enabled: true, idleDays: 90 })
-    await ctx.db.insert(user).values(owner)
+    await ctx.db.insert(user).values(owner).onConflictDoNothing()
     const agents = createAgentConnect(ctx, { cookieKeys: [value()], storeDb: store.db })
     ctx.agents = agents
     const p = await agents.provider()
@@ -508,6 +538,7 @@ describe("making and ending connections against each other", () => {
 
   async function opened(ctx: Ctx, session: string, gen?: number) {
     const uid = value()
+    await signedIn(ctx, session)
     await ctx.db
       .insert(agentConsent)
       .values({ key: `i:${uid}`, generation: gen ?? (await generation(ctx.db)), sessionId: session })
@@ -576,6 +607,7 @@ describe("making and ending connections against each other", () => {
     const uid = value()
     await s.ctx.db.insert(agentConsent).values({ key: `i:${uid}`, generation: await generation(s.ctx.db) })
     const mine = value()
+    await signedIn(s.ctx, mine)
     expect(await s.agents.bindRequest(uid, mine)).toBe(true)
     expect(await s.agents.bindRequest(uid, value())).toBe(false)
     expect((await decision(s, uid, value())).kind).toBe("gone")
@@ -656,6 +688,7 @@ describe("the REST API's limits", () => {
     const ctx = contextOf(database)
     const secret = `nops_api_${value()}`
     await ctx.db.insert(apiTokens).values({
+      userId: await tokenOwner(ctx.db),
       name: "script",
       kind: "rest",
       prefix: "nops_api",
@@ -677,13 +710,14 @@ describe("making and ending connections, in each order", () => {
     const ctx = contextOf(database)
     await ctx.settings.set("general", { ...(await ctx.settings.get("general")), publicUrl: issuer })
     await ctx.settings.set("agents", { enabled: true, idleDays: 90 })
-    await ctx.db.insert(user).values(owner)
+    await ctx.db.insert(user).values(owner).onConflictDoNothing()
     const agents = createAgentConnect(ctx, { cookieKeys: [value()] })
     ctx.agents = agents
     const p = await agents.provider()
     if (!p) throw new Error("no provider")
     const decide = async (session: string, gen?: number) => {
       const uid = value()
+      await signedIn(ctx, session)
       await ctx.db
         .insert(agentConsent)
         .values({ key: `i:${uid}`, generation: gen ?? (await generation(ctx.db)), sessionId: session })

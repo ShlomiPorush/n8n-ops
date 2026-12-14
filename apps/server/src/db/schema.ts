@@ -31,22 +31,24 @@ const causeColumns = () => ({
   kind: text("kind").$type<CauseKind>(),
 })
 
-export const user = pgTable(
-  "auth_user",
-  {
-    id: text("id").primaryKey(),
-    name: text("name").notNull(),
-    email: text("email").notNull().unique(),
-    emailVerified: boolean("email_verified").notNull().default(false),
-    image: text("image"),
-    username: text("username").unique(),
-    displayUsername: text("display_username"),
-    twoFactorEnabled: boolean("two_factor_enabled").default(false),
-    createdAt: created(),
-    updatedAt: updated(),
-  },
-  () => [uniqueIndex("auth_user_single").on(sql`(true)`)],
-)
+export type Role = "admin" | "operator" | "viewer"
+
+export const user = pgTable("auth_user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  username: text("username").unique(),
+  displayUsername: text("display_username"),
+  twoFactorEnabled: boolean("two_factor_enabled").default(false),
+  role: text("role").$type<Role>().notNull().default("viewer"),
+  banned: boolean("banned").default(false),
+  banReason: text("ban_reason"),
+  banExpires: ts("ban_expires"),
+  createdAt: created(),
+  updatedAt: updated(),
+})
 
 export const session = pgTable("auth_session", {
   id: text("id").primaryKey(),
@@ -65,6 +67,7 @@ export const session = pgTable("auth_session", {
   endedReason: text("ended_reason"),
   endedAt: ts("ended_at"),
   twoFactorVerified: boolean("two_factor_verified").notNull().default(false),
+  impersonatedBy: text("impersonated_by"),
 })
 
 export const account = pgTable("auth_account", {
@@ -167,6 +170,9 @@ export const apiTokens = pgTable("api_tokens", {
   redirectHost: text("redirect_host"),
   approvedBy: text("approved_by"),
   endReason: text("end_reason"),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id),
 })
 
 export const oauthStore = pgTable(

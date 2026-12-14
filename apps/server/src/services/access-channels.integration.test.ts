@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessRequests, apiTokens, instances } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings, defaults } from "../lib/settings.ts"
@@ -139,7 +140,14 @@ beforeAll(async () => {
     .returning()
   const [token] = await ctx.db
     .insert(apiTokens)
-    .values({ name: "channels-bot", kind: "rest", prefix: "nops_r", tokenHash: sha256(secret), canRequestAccess: true })
+    .values({
+      userId: await tokenOwner(ctx.db),
+      name: "channels-bot",
+      kind: "rest",
+      prefix: "nops_r",
+      tokenHash: sha256(secret),
+      canRequestAccess: true,
+    })
     .returning()
   if (!instance || !token) throw new Error("no instance or token")
   instanceName = instance.name
@@ -383,6 +391,9 @@ describe("the channel of an access request", () => {
 describe("the upgrade to channels per request (0025)", () => {
   it("keeps a waiting request half sent, which then follows the default without sending twice", async () => {
     const database = await freshDatabase(migrationsUpTo("0024_access_instances_cleanup"))
+    await database.db.execute(
+      sql`INSERT INTO auth_user (id, name, email) VALUES ('owner', 'owner', 'owner@n8n-ops.local')`,
+    )
     const [token] = await database.db.execute<{ id: string }>(
       sql`INSERT INTO api_tokens (name, kind, prefix, token_hash, can_request_access) VALUES ('old-bot', 'rest', 'nops_r', ${`old-${randomBytes(4).toString("hex")}`}, true) RETURNING id`,
     )

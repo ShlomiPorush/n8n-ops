@@ -39,6 +39,11 @@ export const statusTable = {
     released: { label: "Released", tone: "muted" },
     revoked: { label: "Revoked", tone: "fail" },
   },
+  user: {
+    active: { label: "Active", tone: "ok" },
+    invited: { label: "Invited", tone: "info" },
+    disabled: { label: "Disabled", tone: "muted" },
+  },
   worker: {
     online: { label: "Online", tone: "ok" },
     offline: { label: "Offline", tone: "fail" },

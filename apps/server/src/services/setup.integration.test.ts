@@ -92,7 +92,7 @@ beforeAll(async () => {
       auth: {
         api: {
           getSession: async () => ({
-            user: { id: "u1", name: "operator", username: "operator", twoFactorEnabled: true },
+            user: { id: "u1", name: "operator", username: "operator", role: "admin", twoFactorEnabled: true },
             session: { id: "s1" },
           }),
         },

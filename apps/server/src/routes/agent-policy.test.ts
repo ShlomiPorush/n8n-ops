@@ -9,6 +9,7 @@ import { AREAS, DATA_SENTENCE, honoPath, listing, OPEN, REVISION, updateSkillNot
 const PEOPLE = "a page or API of the console, for a signed-in person only"
 const OAUTH = "the authorization server's own endpoint, not a call made as the person"
 const SIGN_IN = "sign-in, two-factor and passkeys (Better Auth), for people only"
+const USERS = "managing users is for admins only"
 const CLOSED: Record<string, string> = {
   "ALL /*": "the console's web pages and their files",
   "ALL /api/*": "the API's catch-all (not found)",
@@ -24,6 +25,14 @@ const CLOSED: Record<string, string> = {
   "ALL /api/problems/*": PEOPLE,
   "ALL /api/session/*": "the browser session's clocks, for a signed-in person only",
   "ALL /api/settings/*": "settings are for people only",
+  "ALL /api/users/*": USERS,
+  "GET /api/users": USERS,
+  "POST /api/users": USERS,
+  "PATCH /api/users/:id": USERS,
+  "PUT /api/users/:id/role": USERS,
+  "POST /api/users/:id/disable": USERS,
+  "POST /api/users/:id/enable": USERS,
+  "POST /api/users/:id/invite": USERS,
   "ALL /api/v1/*": "the agent API's token check and body limit, and its catch-all (not found)",
   "ALL /api/workers/*": PEOPLE,
   "ALL /api/workflows/*": PEOPLE,
@@ -77,6 +86,7 @@ const CLOSED: Record<string, string> = {
   "GET /api/problems/:id/failures/:failureId": PEOPLE,
   "GET /api/problems/rows": PEOPLE,
   "GET /api/session": "the browser session's clocks, for a signed-in person only",
+  "GET /api/session/me": "the signed-in person's own role and display settings",
   "GET /api/settings/:section": "settings are for people only",
   "GET /api/setup/checklist": "first-run setup, for a person in the browser",
   "GET /api/setup/status": "first-run setup, for a person in the browser",
@@ -104,6 +114,7 @@ const CLOSED: Record<string, string> = {
   "POST /api/alerts/test/telegram": PEOPLE,
   "POST /api/auth/*": SIGN_IN,
   "POST /api/backups/:instanceId/run": PEOPLE,
+  "POST /api/backups/self/run": PEOPLE,
   "POST /api/backups/restores/:id/check": PEOPLE,
   "POST /api/backups/restores/:id/confirm": PEOPLE,
   "POST /api/backups/runs/:runId/inspect": PEOPLE,

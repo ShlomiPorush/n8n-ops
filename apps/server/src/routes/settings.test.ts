@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto"
+import { Hono } from "hono"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Ctx } from "../context.ts"
 import { defaults, type Section, type SectionName, type SettingsEnv, sections, withEmailEnv } from "../lib/settings.ts"
@@ -51,7 +52,7 @@ function fakeCtx(data: Stored, env: SettingsEnv = {}) {
         api: {
           getSession: async () => ({
             session: { id: "s1" },
-            user: { id: "u1", username: "operator", twoFactorEnabled: true },
+            user: { id: "u1", username: "operator", role: "admin", twoFactorEnabled: true },
           }),
         },
       },
@@ -77,11 +78,17 @@ const send =
 describe("a save keeps the public URL from the environment out of the database (FS-6)", () => {
   it("stores nothing for it when only Design changes, so a new environment value applies", async () => {
     const data: Stored = {}
-    const general = send(settingsRoutes(fakeCtx(data, { publicUrl: "https://old.example.com" })), "/general")
+    const general = send(
+      new Hono().route("/api/settings", settingsRoutes(fakeCtx(data, { publicUrl: "https://old.example.com" }))),
+      "/api/settings/general",
+    )
     expect((await general("PUT", { design: "compact" })).status).toBe(200)
     expect(data.general).toMatchObject({ publicUrl: "", design: "compact" })
 
-    const later = send(settingsRoutes(fakeCtx(data, { publicUrl: "https://new.example.com" })), "/general")
+    const later = send(
+      new Hono().route("/api/settings", settingsRoutes(fakeCtx(data, { publicUrl: "https://new.example.com" }))),
+      "/api/settings/general",
+    )
     const read = (await later("GET")).body
     expect(read.publicUrl).toBe("https://new.example.com")
     expect(read.meta).toMatchObject({
@@ -91,7 +98,10 @@ describe("a save keeps the public URL from the environment out of the database (
 
   it("does not take the value in effect, sent back with the rest of the section, as a change", async () => {
     const data: Stored = {}
-    const general = send(settingsRoutes(fakeCtx(data, { publicUrl: "https://ops.example.com" })), "/general")
+    const general = send(
+      new Hono().route("/api/settings", settingsRoutes(fakeCtx(data, { publicUrl: "https://ops.example.com" }))),
+      "/api/settings/general",
+    )
     const { meta: _, ...read } = (await general("GET")).body
     expect((await general("PUT", { ...read, design: "compact" })).status).toBe(200)
     expect(data.general?.publicUrl).toBe("")
@@ -99,7 +109,10 @@ describe("a save keeps the public URL from the environment out of the database (
 
   it("stores a typed address, which then wins over the environment until it is emptied again", async () => {
     const data: Stored = {}
-    const general = send(settingsRoutes(fakeCtx(data, { publicUrl: "https://env.example.com" })), "/general")
+    const general = send(
+      new Hono().route("/api/settings", settingsRoutes(fakeCtx(data, { publicUrl: "https://env.example.com" }))),
+      "/api/settings/general",
+    )
     await general("PUT", { publicUrl: "https://typed.example.com" })
     let read = (await general("GET")).body
     expect(read.publicUrl).toBe("https://typed.example.com")
@@ -112,7 +125,10 @@ describe("a save keeps the public URL from the environment out of the database (
   it("shows sending without encryption locked when the environment sets it, and keeps it out of saves", async () => {
     for (const envValue of [true, false]) {
       const data: Stored = { email: { smtpAllowUnencrypted: !envValue } }
-      const email = send(settingsRoutes(fakeCtx(data, { smtpAllowUnencrypted: envValue })), "/email")
+      const email = send(
+        new Hono().route("/api/settings", settingsRoutes(fakeCtx(data, { smtpAllowUnencrypted: envValue }))),
+        "/api/settings/email",
+      )
       const read = (await email("GET")).body as { smtpAllowUnencrypted: boolean; meta: { env: unknown } }
       expect(read.smtpAllowUnencrypted).toBe(envValue)
       expect(read.meta.env).toEqual({
@@ -137,14 +153,14 @@ describe("a save keeps the public URL from the environment out of the database (
 
   it("lets Settings change sending without encryption when the environment leaves it", async () => {
     const data: Stored = {}
-    const email = send(settingsRoutes(fakeCtx(data)), "/email")
+    const email = send(new Hono().route("/api/settings", settingsRoutes(fakeCtx(data))), "/api/settings/email")
     expect(((await email("GET")).body as { meta: { env: unknown } }).meta.env).toEqual({})
     expect((await email("PUT", { smtpAllowUnencrypted: true })).status).toBe(200)
     expect(data.email?.smtpAllowUnencrypted).toBe(true)
   })
 
   it("gives a form the defaults and the range of each number", async () => {
-    const alerts = send(settingsRoutes(fakeCtx({})), "/alerts")
+    const alerts = send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/alerts")
     const { meta } = (await alerts("GET")).body as { meta: Record<string, Record<string, unknown>> }
     expect(meta.defaults).toEqual(defaults.alerts)
     expect(meta.limits?.retryMin).toEqual({ min: 1, max: 60 })
@@ -155,7 +171,7 @@ describe("a save keeps the public URL from the environment out of the database (
 describe("a refused save names the field and the entry in words (SV-1, SV-12)", () => {
   it("names a bad recipient", async () => {
     const data: Stored = {}
-    const email = send(settingsRoutes(fakeCtx(data)), "/email")
+    const email = send(new Hono().route("/api/settings", settingsRoutes(fakeCtx(data))), "/api/settings/email")
     const res = await email("PUT", { recipients: ["ops@example.com", "bob"] })
     expect(res.status).toBe(400)
     expect(res.body.message).toBe('Recipients: "bob" is not an email address')
@@ -164,12 +180,15 @@ describe("a refused save names the field and the entry in words (SV-1, SV-12)", 
   })
 
   it("names a bad Telegram approver", async () => {
-    const res = await send(settingsRoutes(fakeCtx({})), "/access")("PUT", { telegramApprovers: ["123", "alice"] })
+    const res = await send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/access")(
+      "PUT",
+      { telegramApprovers: ["123", "alice"] },
+    )
     expect(res.body.message).toBe('Who may approve in Telegram: "alice" is not a Telegram user ID or @username')
   })
 
   it("keeps at least one known default channel for access requests", async () => {
-    const access = send(settingsRoutes(fakeCtx({})), "/access")
+    const access = send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/access")
     const none = await access("PUT", { defaultNotify: [] })
     expect(none.status).toBe(400)
     expect(none.body.message).toBe("Default channels: choose at least one of Telegram and Email")
@@ -180,15 +199,24 @@ describe("a refused save names the field and the entry in words (SV-1, SV-12)", 
   })
 
   it("says the range of a number and the form of a time instead of the schema's words", async () => {
-    const alerts = await send(settingsRoutes(fakeCtx({})), "/alerts")("PUT", { retryMin: 99 })
+    const alerts = await send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/alerts")(
+      "PUT",
+      { retryMin: 99 },
+    )
     expect(alerts.body.message).toBe("Retry failed sends every (minutes): use a whole number from 1 to 60")
-    const email = await send(settingsRoutes(fakeCtx({})), "/email")("PUT", { dailyTime: "7:30" })
+    const email = await send(new Hono().route("/api/settings", settingsRoutes(fakeCtx({}))), "/api/settings/email")(
+      "PUT",
+      { dailyTime: "7:30" },
+    )
     expect(email.body.message).toBe("Daily report time: use a 24-hour time as HH:MM, for example 07:30")
   })
 
   it("keeps an entry stored before the checks until its field is edited", async () => {
     const data: Stored = { email: { recipients: ["bob"] } }
-    const res = await send(settingsRoutes(fakeCtx(data)), "/email")("PUT", { from: "ops@example.com" })
+    const res = await send(new Hono().route("/api/settings", settingsRoutes(fakeCtx(data))), "/api/settings/email")(
+      "PUT",
+      { from: "ops@example.com" },
+    )
     expect(res.status).toBe(200)
     expect(data.email).toMatchObject({ recipients: ["bob"], from: "ops@example.com" })
   })
@@ -211,7 +239,7 @@ describe("Email and Telegram tests with the values on screen (FS-19, FS-5)", () 
 
   it("never sends the stored password to a server the screen changed", async () => {
     const data: Stored = { email: { ...storedEmail } }
-    const test = send(alertTestRoutes(fakeCtx(data)), "/test/email")
+    const test = send(new Hono().route("/api/alerts", alertTestRoutes(fakeCtx(data))), "/api/alerts/test/email")
     for (const draft of [
       { smtpHost: "smtp.elsewhere.example" },
       { smtpPort: 2525 },
@@ -228,7 +256,7 @@ describe("Email and Telegram tests with the values on screen (FS-19, FS-5)", () 
 
   it("uses the stored password for the same server, and a typed one for another", async () => {
     const data: Stored = { email: { ...storedEmail } }
-    const test = send(alertTestRoutes(fakeCtx(data)), "/test/email")
+    const test = send(new Hono().route("/api/alerts", alertTestRoutes(fakeCtx(data))), "/api/alerts/test/email")
     expect((await test("POST", { smtpHost: "SMTP.Example.com", recipients: ["new@example.com"] })).body).toEqual({
       ok: true,
       recipients: ["new@example.com"],
@@ -243,7 +271,10 @@ describe("Email and Telegram tests with the values on screen (FS-19, FS-5)", () 
   })
 
   it("tests the stored settings when no values are sent, as before", async () => {
-    const test = send(alertTestRoutes(fakeCtx({ email: { ...storedEmail } })), "/test/email")
+    const test = send(
+      new Hono().route("/api/alerts", alertTestRoutes(fakeCtx({ email: { ...storedEmail } }))),
+      "/api/alerts/test/email",
+    )
     expect((await test("POST")).body).toEqual({ ok: true, recipients: ["ops@example.com"] })
     expect(mail.transports[0]).toMatchObject({
       host: "smtp.example.com",
@@ -255,7 +286,10 @@ describe("Email and Telegram tests with the values on screen (FS-19, FS-5)", () 
   })
 
   it("refuses a bad recipient on screen in words, before connecting", async () => {
-    const test = send(alertTestRoutes(fakeCtx({ email: { ...storedEmail } })), "/test/email")
+    const test = send(
+      new Hono().route("/api/alerts", alertTestRoutes(fakeCtx({ email: { ...storedEmail } }))),
+      "/api/alerts/test/email",
+    )
     const res = await test("POST", { recipients: ["bob"] })
     expect(res.body).toEqual({ error: "test_failed", message: 'Recipients: "bob" is not an email address' })
     expect(mail.transports).toEqual([])
@@ -279,7 +313,7 @@ describe("Email and Telegram tests with the values on screen (FS-19, FS-5)", () 
       })
 
     it("sends to the chat on screen with the stored token while no new token is typed", async () => {
-      const test = send(alertTestRoutes(ctx()), "/test/telegram")
+      const test = send(new Hono().route("/api/alerts", alertTestRoutes(ctx())), "/api/alerts/test/telegram")
       expect((await test("POST", { chatId: "-1001234" })).status).toBe(200)
       expect(calls[0]?.url).toContain(`/bot${storedToken}/sendMessage`)
       expect(calls[0]?.body.chat_id).toBe("-1001234")
@@ -289,14 +323,20 @@ describe("Email and Telegram tests with the values on screen (FS-19, FS-5)", () 
     })
 
     it("does not use the stored token once it is being removed", async () => {
-      const res = await send(alertTestRoutes(ctx()), "/test/telegram")("POST", { botToken: null })
+      const res = await send(new Hono().route("/api/alerts", alertTestRoutes(ctx())), "/api/alerts/test/telegram")(
+        "POST",
+        { botToken: null },
+      )
       expect(res.body.message).toBe("Telegram is not configured: set the bot token and chat ID.")
       expect(calls).toEqual([])
     })
 
     it("says what to fix when Telegram refuses", async () => {
       answer = { ok: false, description: "Bad Request: chat not found" }
-      const res = await send(alertTestRoutes(ctx()), "/test/telegram")("POST", {})
+      const res = await send(new Hono().route("/api/alerts", alertTestRoutes(ctx())), "/api/alerts/test/telegram")(
+        "POST",
+        {},
+      )
       expect(res.body.message).toBe(
         "Telegram does not know this chat. Check the chat ID, and that the bot was added to the chat.",
       )

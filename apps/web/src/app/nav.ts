@@ -9,6 +9,7 @@ import {
   Server,
   Settings,
   UserRound,
+  UsersRound,
   Workflow,
 } from "lucide-react"
 
@@ -27,6 +28,7 @@ export const agents: NavItem[] = [
 export const system: NavItem[] = [
   { to: "/workers", label: "Workers", icon: Cpu },
   { to: "/settings", label: "Settings", icon: Settings },
+  { to: "/users", label: "Users", icon: UsersRound },
   { to: "/audit", label: "Audit Log", icon: ScrollText },
 ]
 export const groups = [
@@ -34,8 +36,13 @@ export const groups = [
   { label: "Agents", items: agents },
   { label: "System", items: system },
 ]
+const operateOnly = groups.slice(0, 1)
+export const groupsFor = (admin: boolean) => (admin ? groups : operateOnly)
 export const personal: NavItem[] = [{ to: "/account", label: "Account", icon: UserRound }]
-export const pageGroups = [...groups, { label: "You", items: personal }]
+const you = { label: "You", items: personal }
+export const pageGroups = [...groups, you]
+const otherPageGroups = [...operateOnly, you]
+export const pageGroupsFor = (admin: boolean) => (admin ? pageGroups : otherPageGroups)
 
 export const isActive = (item: NavItem, pathname: string) =>
   item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(`${item.to}/`)

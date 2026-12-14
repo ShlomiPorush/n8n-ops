@@ -33,15 +33,21 @@ export type EmailAccount = {
   recipients: string[]
 }
 
-export function emailAccount(stored: Section<"email">, draft: Record<string, unknown>, decrypt: Decrypt): EmailAccount {
+export function emailAccount(
+  stored: Section<"email">,
+  draft: Record<string, unknown>,
+  decrypt: Decrypt,
+  needsRecipients = true,
+): EmailAccount {
   const next: Record<string, unknown> = { ...stored }
   for (const k of emailFields) if (k in draft) next[k] = draft[k]
   const parsed = sections.email.safeParse(next)
   const issues = parsed.success ? changedValueIssues("email", stored, next) : wordedIssues("email", parsed.error.issues)
   if (!parsed.success || issues.length) throw new TestRefused(invalidAnswer("email", issues).message)
   const v = parsed.data
-  if (!v.smtpHost || !v.recipients.length)
+  if (needsRecipients && (!v.smtpHost || !v.recipients.length))
     throw new TestRefused("Email is not configured: set the SMTP server and recipients.")
+  if (!v.smtpHost) throw new TestRefused("Email is not configured: set the SMTP server.")
   const typed = draft.smtpPassword
   let pass = ""
   if (typeof typed === "string" && typed) pass = typed

@@ -67,7 +67,10 @@ describe("requireUser", () => {
           api: {
             getSession: async () => {
               sessions.read++
-              return { session: { id: "s1" }, user: { id: "u1", username: "operator", twoFactorEnabled: true } }
+              return {
+                session: { id: "s1" },
+                user: { id: "u1", username: "operator", role: "admin", twoFactorEnabled: true },
+              }
             },
           },
         },

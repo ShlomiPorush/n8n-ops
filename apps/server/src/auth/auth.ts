@@ -3,7 +3,9 @@ import { passkey } from "@better-auth/passkey"
 import { betterAuth } from "better-auth"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
-import { twoFactor, username } from "better-auth/plugins"
+import { admin, twoFactor, username } from "better-auth/plugins"
+import { createAccessControl } from "better-auth/plugins/access"
+import { defaultStatements } from "better-auth/plugins/admin/access"
 import type { Db } from "../db/client.ts"
 import {
   account,
@@ -47,7 +49,7 @@ export function passkeyAddress(publicUrl: string | undefined): URL | null {
 
 type ResetHooks = {
   before(reset: { actor: string; userId: string; sessionId: string }): Promise<void>
-  after(reset: { actor: string }): Promise<void>
+  after(reset: { actor: string; userId: string }): Promise<void>
 }
 let twoFactorReset: ResetHooks | null = null
 export function onTwoFactorReset(hooks: ResetHooks) {
@@ -56,6 +58,42 @@ export function onTwoFactorReset(hooks: ResetHooks) {
 
 const nameOf = (account: { username?: string | null; name?: string } | undefined) =>
   account?.username ?? account?.name ?? ""
+
+export type ResetLinkHandler = (link: { userId: string; token: string }, request: Request | undefined) => Promise<void>
+let resetLinks: ResetLinkHandler | null = null
+export function onResetLink(handler: ResetLinkHandler) {
+  resetLinks = handler
+}
+
+export const INVITE_HOURS = 72
+export const USERNAME_MAX = 32
+export const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]+$/
+
+const access = createAccessControl(defaultStatements)
+export const roles = {
+  admin: access.newRole({
+    user: ["create", "set-role", "ban", "update", "set-email"],
+    session: ["revoke"],
+  }),
+  operator: access.newRole({ user: [], session: [] }),
+  viewer: access.newRole({ user: [], session: [] }),
+}
+
+export const adminPlugin = () =>
+  admin({
+    ac: access,
+    roles,
+    defaultRole: "viewer",
+    adminRoles: ["admin"],
+    bannedUserMessage: "This account is disabled. Ask an admin to enable it.",
+  })
+
+export const CLOSED_PATHS = [
+  "/sign-in/email",
+  "/request-password-reset",
+  "/update-user",
+  ...Object.values(adminPlugin().endpoints).map((e) => e.path),
+]
 
 export function createAuth(db: Db, appKey: Buffer, publicUrl?: string, passkeyUrl: URL | null = null) {
   const audit = createAudit(db)
@@ -72,9 +110,20 @@ export function createAuth(db: Db, appKey: Buffer, publicUrl?: string, passkeyUr
     database: drizzleAdapter(db, {
       provider: "pg",
       schema: { user, session, account, verification, twoFactor: twoFactorTable, passkey: passkeyTable },
+      transaction: true,
     }),
-    emailAndPassword: { enabled: true, minPasswordLength: 12 },
-    disabledPaths: ["/sign-in/email"],
+    verification: { storeIdentifier: "hashed" },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 12,
+      resetPasswordTokenExpiresIn: INVITE_HOURS * 3600,
+      revokeSessionsOnPasswordReset: true,
+      sendResetPassword: async ({ user: u, token }, request) => {
+        if (!resetLinks) throw new Error("no handler for reset links")
+        await resetLinks({ userId: u.id, token }, request)
+      },
+    },
+    disabledPaths: CLOSED_PATHS,
     session: {
       expiresIn: (maxSessionHours + 24) * 3600,
       disableSessionRefresh: true,
@@ -111,9 +160,9 @@ export function createAuth(db: Db, appKey: Buffer, publicUrl?: string, passkeyUr
               sessionId: found.session.id,
             })
           },
-          after: async (_user, context) => {
+          after: async (changedUser, context) => {
             if (context?.path !== TWO_FACTOR_RESET || !twoFactorReset) return
-            await twoFactorReset.after({ actor: nameOf(context.context.session?.user) })
+            await twoFactorReset.after({ actor: nameOf(context.context.session?.user), userId: changedUser.id })
           },
         },
       },
@@ -164,7 +213,12 @@ export function createAuth(db: Db, appKey: Buffer, publicUrl?: string, passkeyUr
       }),
     },
     plugins: [
-      username(),
+      adminPlugin(),
+      username({
+        maxUsernameLength: USERNAME_MAX,
+        usernameValidator: (name) => USERNAME_PATTERN.test(name),
+        immutableUsername: true,
+      }),
       twoFactor({ issuer: "n8n-ops" }),
       passkey({
         rpName: "n8n-ops",

@@ -4,7 +4,7 @@ import { and, eq, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm"
 import { type Ctx, changed } from "../context.ts"
 import type { Db } from "../db/client.ts"
 import { agentConsent, apiTokens, session, telegramLinkCodes, user, userTelegram } from "../db/schema.ts"
-import { ownerMayUseAgents } from "../http/middleware.ts"
+import { ownerMayRequestAccess, ownerMayUseAgents } from "../http/middleware.ts"
 import { tokenActor } from "../http/types.ts"
 import type { AuditVia } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
@@ -272,7 +272,8 @@ export function createAgentConnect(
         .from(user)
         .innerJoin(session, eq(session.userId, user.id))
         .where(and(eq(user.id, input.accountId), eq(session.id, input.sessionId), isNull(session.endedReason)))
-      if (!account?.twoFactorEnabled || !ownerMayUseAgents(account)) return { kind: "gone" as const }
+      const mayHave = input.record.scopes.includes(SCOPES.access) ? ownerMayRequestAccess : ownerMayUseAgents
+      if (!account || !mayHave(account)) return { kind: "gone" as const }
       const grantId = await input.makeGrant()
       await connected(tx, { ...input.record, issuer: input.issuer, grantId, userId: input.accountId })
       return { kind: "approved" as const, grantId }
@@ -360,19 +361,19 @@ export function createAgentConnect(
       await end({ id: row.id }, "account", SYSTEM)
       return invalid
     }
-    if (!ownerMayUseAgents(account)) {
-      await end({ id: row.id }, "rights", SYSTEM)
-      return invalid
-    }
     if (!account.twoFactorEnabled) {
       await end({ id: row.id }, "identity", SYSTEM)
+      return invalid
+    }
+    if (!ownerMayUseAgents(account)) {
+      await end({ id: row.id }, "rights", SYSTEM)
       return invalid
     }
     if (idleSince(row) < Date.now() - settings.idleDays * 86_400_000) {
       await end({ id: row.id }, "unused", SYSTEM)
       return invalid
     }
-    return { ok: true as const, row, canRequestAccess: scopes.includes(SCOPES.access) }
+    return { ok: true as const, row, account, canRequestAccess: scopes.includes(SCOPES.access) }
   }
 
   async function stillLive(id: string) {

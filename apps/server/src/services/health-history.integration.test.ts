@@ -11,6 +11,7 @@ import { createSettings } from "../lib/settings.ts"
 import { agentInstances } from "./agent.ts"
 import { applyHealth, type HealthReport, startCheck } from "./health.ts"
 import { HistoryError, healthHistory, historyQuery, pruneChecks } from "./health-history.ts"
+import { everything } from "./reach.ts"
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
@@ -140,7 +141,7 @@ describe("failure runs", () => {
       [50, "fail"],
       [49, "ok"],
     ])
-    const h = await healthHistory(ctx, { name: "n8n-a" }, query(), NOW)
+    const h = await healthHistory(ctx, { name: "n8n-a", reach: everything }, query(), NOW)
     expect(h.total).toBe(2)
     const [late, early] = h.runs
     expect(late).toMatchObject({ checks: 1, alertQueued: false, recoverySeen: true, startTruncated: false })
@@ -159,7 +160,7 @@ describe("failure runs", () => {
       [29, "fail"],
       [28, "ok"],
     ])
-    const [run] = (await healthHistory(ctx, { name: "n8n-a" }, query(), NOW)).runs
+    const [run] = (await healthHistory(ctx, { name: "n8n-a", reach: everything }, query(), NOW)).runs
     expect(run).toMatchObject({ startTruncated: true, checksAtLeast: true, alertQueued: null, checks: 2 })
   })
 
@@ -170,12 +171,17 @@ describe("failure runs", () => {
       [50, "ok"],
       [10, "fail"],
     ])
-    const h = await healthHistory(ctx, { name: "n8n-a" }, query({ hours: 1 }), NOW)
+    const h = await healthHistory(ctx, { name: "n8n-a", reach: everything }, query({ hours: 1 }), NOW)
     expect(h.runs.map((r) => [r.startedBeforeWindow, r.recoverySeen])).toEqual([
       [false, false],
       [true, true],
     ])
-    const past = await healthHistory(ctx, { name: "n8n-a" }, query({ hours: 2, to: minutesAgo(60) }), NOW)
+    const past = await healthHistory(
+      ctx,
+      { name: "n8n-a", reach: everything },
+      query({ hours: 2, to: minutesAgo(60) }),
+      NOW,
+    )
     expect(past.runs).toHaveLength(1)
     expect(past.runs[0]).toMatchObject({ recoverySeen: false, endTruncated: true })
   })
@@ -188,7 +194,7 @@ describe("failure runs", () => {
       [93, "ok"],
       [92, "fail"],
     ])
-    const h = await healthHistory(ctx, { name: "n8n-a" }, query(), NOW)
+    const h = await healthHistory(ctx, { name: "n8n-a", reach: everything }, query(), NOW)
     expect(h.runs.map((r) => [r.startedAt, r.lastFailureAt, r.recoverySeenAt])).toEqual([
       [minutesAgo(92), minutesAgo(92), null],
       [minutesAgo(90), minutesAgo(95), minutesAgo(93)],
@@ -201,7 +207,7 @@ describe("failure runs", () => {
       [50, "fail"],
       [65, "ok"],
     ])
-    const h = await healthHistory(ctx, { name: "n8n-a" }, query({ hours: 1 }), NOW)
+    const h = await healthHistory(ctx, { name: "n8n-a", reach: everything }, query({ hours: 1 }), NOW)
     expect(h.summary.failed).toBe(1)
     expect(h.runs).toHaveLength(1)
     expect(h.runs[0]).toMatchObject({ checks: 1, recoverySeen: true, startedBeforeWindow: false })
@@ -213,7 +219,7 @@ describe("failure runs", () => {
       [50, "fail"],
       [49, "ok"],
     ])
-    expect(await healthHistory(ctx, { name: "n8n-a" }, query({ offset: 5 }), NOW)).toMatchObject({
+    expect(await healthHistory(ctx, { name: "n8n-a", reach: everything }, query({ offset: 5 }), NOW)).toMatchObject({
       total: 1,
       nextOffset: null,
       runs: [],
@@ -231,12 +237,12 @@ describe("failure runs", () => {
       [30, "fail"],
       [29, "ok"],
     ])
-    const first = await healthHistory(ctx, { name: "n8n-a" }, query({ limit: 2 }), NOW)
+    const first = await healthHistory(ctx, { name: "n8n-a", reach: everything }, query({ limit: 2 }), NOW)
     expect(first).toMatchObject({ total: 3, nextOffset: 2 })
     expect(first.runs.map((r) => r.startedAt)).toEqual([minutesAgo(30), minutesAgo(40)])
     const second = await healthHistory(
       ctx,
-      { name: "n8n-a" },
+      { name: "n8n-a", reach: everything },
       query({ limit: 2, offset: 2, to: first.window.to.toISOString() }),
       NOW,
     )
@@ -254,37 +260,53 @@ describe("response times", () => {
       [17, "nc"],
       [16, "ok", 50],
     ])
-    const h = await healthHistory(ctx, { name: "n8n-a" }, query(), NOW)
+    const h = await healthHistory(ctx, { name: "n8n-a", reach: everything }, query(), NOW)
     expect(h.window.bucketMinutes).toBe(5)
     expect(h.summary).toMatchObject({ measured: 3, p50Ms: 30, maxMs: 50 })
     const buckets = h.series.filter((b) => b.checks + b.notCollected > 0)
     expect(buckets.reduce((n, b) => n + b.failed, 0)).toBe(1)
     expect(buckets.reduce((n, b) => n + b.notCollected, 0)).toBe(1)
     expect(Math.max(...buckets.map((b) => b.maxMs ?? 0))).toBe(50)
-    expect((await healthHistory(ctx, { name: "n8n-a" }, query({ hours: 72 }), NOW)).window.bucketMinutes).toBe(60)
+    expect(
+      (await healthHistory(ctx, { name: "n8n-a", reach: everything }, query({ hours: 72 }), NOW)).window.bucketMinutes,
+    ).toBe(60)
   })
 })
 
 describe("the request", () => {
   it("refuses a window end in the future or older than the history kept, and bad numbers", async () => {
     await expect(
-      healthHistory(ctx, { name: "n8n-a" }, query({ to: new Date(NOW.getTime() + 3_600_000).toISOString() }), NOW),
+      healthHistory(
+        ctx,
+        { name: "n8n-a", reach: everything },
+        query({ to: new Date(NOW.getTime() + 3_600_000).toISOString() }),
+        NOW,
+      ),
     ).rejects.toMatchObject({ code: "invalid" })
     await expect(
-      healthHistory(ctx, { name: "n8n-a" }, query({ to: minutesAgo(31 * 24 * 60).toISOString() }), NOW),
+      healthHistory(
+        ctx,
+        { name: "n8n-a", reach: everything },
+        query({ to: minutesAgo(31 * 24 * 60).toISOString() }),
+        NOW,
+      ),
     ).rejects.toBeInstanceOf(HistoryError)
     for (const bad of [{ hours: 0 }, { hours: 721 }, { hours: "x" }, { limit: 501 }, { offset: -1 }, { offset: 1.5 }])
       expect(historyQuery.safeParse(bad).success).toBe(false)
   })
 
   it("finds no draft and no unknown name", async () => {
-    await expect(healthHistory(ctx, { name: "nope" }, query(), NOW)).rejects.toMatchObject({ code: "not_found" })
+    await expect(healthHistory(ctx, { name: "nope", reach: everything }, query(), NOW)).rejects.toMatchObject({
+      code: "not_found",
+    })
     await ctx.db.update(instances).set({ setupState: "incomplete" }).where(eq(instances.id, id))
-    await expect(healthHistory(ctx, { name: "n8n-a" }, query(), NOW)).rejects.toMatchObject({ code: "not_found" })
+    await expect(healthHistory(ctx, { name: "n8n-a", reach: everything }, query(), NOW)).rejects.toMatchObject({
+      code: "not_found",
+    })
   })
 
   it("tells agents how the instance is checked now", async () => {
-    const [i] = await agentInstances(ctx)
+    const [i] = await agentInstances(ctx, { admin: true, reach: everything })
     expect(i?.check).toMatchObject({
       current: true,
       intervalSec: 30,

@@ -7,6 +7,7 @@ import { healthNow } from "./collection.ts"
 import type { HealthReport } from "./health.ts"
 import { activeOnly, type Instance } from "./instances.ts"
 import type { DbLike } from "./problems.ts"
+import { inReach, type Reach } from "./reach.ts"
 
 export const TIMEOUT_SEC = { inside: 3, network: 10 } as const
 
@@ -178,7 +179,12 @@ type RunRow = {
 export const asDate = (v: Date | string) => (v instanceof Date ? v : new Date(v))
 const num = (v: string | number | null) => (v === null ? null : Number(v))
 
-export async function healthHistory(ctx: Ctx, ref: { name?: string; id?: string }, q: HistoryQuery, now = new Date()) {
+export async function healthHistory(
+  ctx: Ctx,
+  ref: { name: string; reach: Reach } | { id: string },
+  q: HistoryQuery,
+  now = new Date(),
+) {
   const defaults = await ctx.settings.get("defaults")
   const to = q.to ?? now
   if (to.getTime() > now.getTime() + 60_000) throw new HistoryError("invalid", "to is in the future.")
@@ -192,7 +198,14 @@ export async function healthHistory(ctx: Ctx, ref: { name?: string; id?: string 
       const [instance] = await tx
         .select()
         .from(instances)
-        .where(and(activeOnly, ref.id ? eq(instances.id, ref.id) : eq(instances.name, ref.name ?? "")))
+        .where(
+          and(
+            activeOnly,
+            "id" in ref
+              ? eq(instances.id, ref.id)
+              : and(eq(instances.name, ref.name), inReach(instances.id, ref.reach)),
+          ),
+        )
       if (!instance) throw new HistoryError("not_found", "No active instance has that name.")
       const s = resolveInstanceSettings(defaults, instance.overrides)
       if (to.getTime() < now.getTime() - s.healthHistoryDays * 86_400_000)

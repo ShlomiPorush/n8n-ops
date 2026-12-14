@@ -26,6 +26,7 @@ export const routes: RouteObject[] = [
   { path: "workflows", element: <WorkflowsPage /> },
   { path: "backups/:id?", element: <BackupsPage /> },
   { path: "account", element: <AccountPage /> },
+  { path: "agents", element: <AgentsPage /> },
   { path: "settings/account", element: <Navigate to="/account" replace /> },
   {
     element: <AdminOnly />,
@@ -35,7 +36,6 @@ export const routes: RouteObject[] = [
       { path: "backups/:id/runs/:runId/:kind?/:itemId?", element: <ArchivePage /> },
       { path: "backups/:id/versions/:restoreId/:kind?/:itemId?", element: <ArchivePage /> },
       { path: "access/:id?", element: <AccessPage /> },
-      { path: "agents", element: <AgentsPage /> },
       { path: "workers", element: <WorkersPage /> },
       { path: "settings/tokens", element: <Navigate to="/agents" replace /> },
       { path: "settings/:section?", element: <SettingsPage /> },

@@ -36,6 +36,7 @@ export type OpenRoute = {
   kind: Kind
   description: string
   exempt?: true
+  adminOnly?: true
 }
 
 const data = (text: string) => `${text} ${DATA_SENTENCE}`
@@ -64,7 +65,7 @@ export const OPEN: OpenRoute[] = [
     area: "read",
     kind: "read",
     description: data(
-      "Open problems on all instances, one per cause. Query: status (open, muted, resolved), instance, q, limit.",
+      "Open problems on the instances this connection reaches, one per cause. Query: status (open, muted, resolved), instance, q, limit.",
     ),
   },
   {
@@ -106,6 +107,7 @@ export const OPEN: OpenRoute[] = [
     path: "/api/v1/workers",
     area: "read",
     kind: "read",
+    adminOnly: true,
     description: data("The n8n-ops Workers: online, last seen, version, heartbeat and the instances each serves."),
   },
   {
@@ -113,6 +115,7 @@ export const OPEN: OpenRoute[] = [
     path: "/api/v1/worker-health",
     area: "read",
     kind: "read",
+    adminOnly: true,
     description: data("The health history of one Worker. Query: worker or id, hours, limit, offset, to."),
   },
   {
@@ -170,9 +173,12 @@ export const honoPath = (template: string) => template.replace(/\{(\w+)\}/g, ":$
 
 export const areasOf = (canRequestAccess: boolean): Area[] => (canRequestAccess ? ["read", "access"] : ["read"])
 
-export function listing(areas: Area[], only?: string) {
+export function listing(areas: Area[], admin: boolean, only?: string) {
   const endpoints = OPEN.filter(
-    (r) => (r.area === null || areas.includes(r.area)) && (!only || r.area === only || r.area === null),
+    (r) =>
+      (r.area === null || areas.includes(r.area)) &&
+      (admin || !r.adminOnly) &&
+      (!only || r.area === only || r.area === null),
   ).map(({ method, path, kind, area, description }) => ({ method, path, kind, area: area ?? "any", description }))
   return {
     endpoints,

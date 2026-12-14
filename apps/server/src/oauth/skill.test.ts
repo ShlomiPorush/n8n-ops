@@ -72,7 +72,7 @@ beforeAll(async () => {
     }
     const areas = areasOf(String(at.scope).split(" ").includes(SCOPES.access))
     const p = new URL(c.req.url).pathname
-    if (p === "/api/v1/agent/endpoints") return c.json(listing(areas))
+    if (p === "/api/v1/agent/endpoints") return c.json(listing(areas, true))
     if (p === "/api/v1/agent/access") return c.json({ name: "test", areas })
     const route = OPEN.find(
       (r) => r.method === c.req.method && new RegExp(`^${r.path.replace(/\{\w+\}/g, "[^/]+")}$`).test(p),

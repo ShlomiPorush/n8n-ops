@@ -21,8 +21,9 @@ export const operate: NavItem[] = [
   { to: "/workflows", label: "Workflows", icon: Workflow },
   { to: "/backups", label: "Backups", icon: DatabaseBackup },
 ]
+const connectedAgents: NavItem = { to: "/agents", label: "Connected Agents", icon: Plug }
 export const agents: NavItem[] = [
-  { to: "/agents", label: "Connected Agents", icon: Plug },
+  connectedAgents,
   { to: "/access", label: "Agent Access", icon: KeyRound, count: "access" },
 ]
 export const system: NavItem[] = [
@@ -31,17 +32,14 @@ export const system: NavItem[] = [
   { to: "/users", label: "Users", icon: UsersRound },
   { to: "/audit", label: "Audit Log", icon: ScrollText },
 ]
-export const groups = [
-  { label: "Operate", items: operate },
-  { label: "Agents", items: agents },
-  { label: "System", items: system },
-]
-const operateOnly = groups.slice(0, 1)
-export const groupsFor = (admin: boolean) => (admin ? groups : operateOnly)
+const operateGroup = { label: "Operate", items: operate }
+export const groups = [operateGroup, { label: "Agents", items: agents }, { label: "System", items: system }]
+const otherGroups = [operateGroup, { label: "Agents", items: [connectedAgents] }]
+export const groupsFor = (admin: boolean) => (admin ? groups : otherGroups)
 export const personal: NavItem[] = [{ to: "/account", label: "Account", icon: UserRound }]
 const you = { label: "You", items: personal }
 export const pageGroups = [...groups, you]
-const otherPageGroups = [...operateOnly, you]
+const otherPageGroups = [...otherGroups, you]
 export const pageGroupsFor = (admin: boolean) => (admin ? pageGroups : otherPageGroups)
 
 export const isActive = (item: NavItem, pathname: string) =>

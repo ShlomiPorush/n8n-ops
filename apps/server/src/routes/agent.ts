@@ -23,6 +23,7 @@ import {
   SUMMARY_MAX,
 } from "../services/access.ts"
 import {
+  type AgentScope,
   agentBackups,
   agentFailure,
   agentInstances,
@@ -76,6 +77,11 @@ export const HEADERS = { skill: "x-n8n-ops-skill", policy: "x-n8n-ops-policy", k
 
 type Outcome = "ok" | "error" | "denied" | "unknown"
 type TokenActor = Extract<Env["Variables"]["actor"], { kind: "token" }>
+
+const scopeOf = (c: Context<Env>): AgentScope => ({
+  admin: (c.get("actor") as TokenActor).owner.role === "admin",
+  reach: c.get("reach"),
+})
 
 export function slots(limits: Pick<typeof LIMITS, "perConnection" | "total"> = LIMITS) {
   const per = new Map<string, number>()
@@ -167,6 +173,10 @@ export function policy(ctx: Ctx, route: OpenRoute): MiddlewareHandler<Env> {
         403,
       )
     }
+    if (route.adminOnly && who.owner.role !== "admin") {
+      await record("denied", 403)
+      return c.json({ error: "not_allowed", message: "Only an admin's agents may read the n8n-ops Workers." }, 403)
+    }
     if (!route.exempt && !who.manual) {
       const policyHeader = c.req.header(HEADERS.policy)
       const kindHeader = c.req.header(HEADERS.kind)
@@ -246,10 +256,10 @@ export function restRoutes(ctx: Ctx) {
     "GET /api/v1/agent/access": async (c) =>
       c.json(await accessAnswer(ctx, c.get("actor") as TokenActor, c.req.header(HEADERS.skill))),
     "GET /api/v1/agent/endpoints": async (c) =>
-      c.json(listing(areasOf((c.get("actor") as TokenActor).canRequestAccess), c.req.query("area"))),
+      c.json(listing(areasOf((c.get("actor") as TokenActor).canRequestAccess), scopeOf(c).admin, c.req.query("area"))),
     "GET /api/v1/problems": async (c) =>
       c.json({
-        data: await agentProblems(ctx, {
+        data: await agentProblems(ctx, scopeOf(c), {
           status: c.req.query("status"),
           instance: c.req.query("instance"),
           q: c.req.query("q"),
@@ -260,7 +270,7 @@ export function restRoutes(ctx: Ctx) {
       const workflow = c.req.query("workflow")
       if (!isUuid(c.req.param("id") ?? "") || (workflow && !isUuid(workflow)))
         return c.json({ error: "not_found" }, 404)
-      const p = await agentProblem(ctx, c.req.param("id") as string, workflow)
+      const p = await agentProblem(ctx, scopeOf(c), c.req.param("id") as string, workflow)
       return p ? c.json({ data: p }) : c.json({ error: "not_found" }, 404)
     },
     "GET /api/v1/problems/{id}/execution": async (c) => {
@@ -268,17 +278,17 @@ export function restRoutes(ctx: Ctx) {
       const workflow = c.req.query("workflow")
       if (!isUuid(c.req.param("id") ?? "") || (failure && !isUuid(failure)) || (workflow && !isUuid(workflow)))
         return c.json({ error: "not_found" }, 404)
-      const f = await agentFailure(ctx, c.req.param("id") as string, failure, workflow)
+      const f = await agentFailure(ctx, scopeOf(c), c.req.param("id") as string, failure, workflow)
       return f ? c.json({ data: f }) : c.json({ error: "not_found" }, 404)
     },
-    "GET /api/v1/instances": async (c) => c.json({ data: await agentInstances(ctx) }),
+    "GET /api/v1/instances": async (c) => c.json({ data: await agentInstances(ctx, scopeOf(c)) }),
     "GET /api/v1/health": async (c) => {
       const instance = c.req.query("instance")
       if (!instance) return c.json({ error: "invalid", message: "instance (its name) is required." }, 400)
       const parsed = historyQuery.safeParse(c.req.query())
       if (!parsed.success) return c.json({ error: "invalid", issues: parsed.error.issues }, 400)
       try {
-        const { runs, ...rest } = await healthHistory(ctx, { name: instance }, parsed.data)
+        const { runs, ...rest } = await healthHistory(ctx, { name: instance, reach: c.get("reach") }, parsed.data)
         return c.json({ data: runs, ...rest })
       } catch (e) {
         if (!(e instanceof HistoryError)) throw e
@@ -302,15 +312,16 @@ export function restRoutes(ctx: Ctx) {
         return c.json(body, status)
       }
     },
-    "GET /api/v1/queues": async (c) => c.json({ data: await agentQueues(ctx) }),
-    "GET /api/v1/backups": async (c) => c.json({ data: await agentBackups(ctx) }),
+    "GET /api/v1/queues": async (c) => c.json({ data: await agentQueues(ctx, scopeOf(c)) }),
+    "GET /api/v1/backups": async (c) => c.json({ data: await agentBackups(ctx, scopeOf(c)) }),
     "GET /api/v1/workflows": async (c) => {
       const parsed = workflowPage.safeParse(c.req.query())
       if (!parsed.success) return c.json({ error: "invalid", issues: parsed.error.issues }, 400)
-      const { workflows, ...page } = await agentWorkflows(ctx, {
+      const { workflows, ...page } = await agentWorkflows(ctx, scopeOf(c), {
         q: c.req.query("q"),
         instance: c.req.query("instance"),
         ...parsed.data,
+        mayRequest: (c.get("actor") as TokenActor).canRequestAccess,
       })
       return c.json({ data: workflows, ...page })
     },
@@ -482,6 +493,7 @@ export function serverIcons(webDir: string | undefined): Icon[] {
 export function buildMcpServer(
   ctx: Ctx,
   guard: ToolGuard,
+  scope: AgentScope,
   {
     access,
     getAccess,
@@ -523,20 +535,20 @@ export function buildMcpServer(
   )
   tool(
     "list_open_problems",
-    'Open problems on all n8n instances: one per cause, what the failing node talked to and what went wrong there (title "target · reason", with target, reason, kind and hint), with the workflows it hit (affectedWorkflows: instance, workflow, node, state, failures; affectedTotal counts them all) and failure counts. errorMessage is n8n\'s latest error text. A problem is open while any of its workflows is. Filter by instance name (the state is then the state on that instance) or text.',
+    'Open problems on the n8n instances this connection reaches: one per cause, what the failing node talked to and what went wrong there (title "target · reason", with target, reason, kind and hint), with the workflows it hit (affectedWorkflows: instance, workflow, node, state, failures; affectedTotal counts them all) and failure counts. errorMessage is n8n\'s latest error text. A problem is open while any of its workflows is. Filter by instance name (the state is then the state on that instance) or text.',
     {
       instance: z.string().optional(),
       query: z.string().optional(),
       status: z.enum(["open", "muted", "resolved"]).optional(),
       limit: z.number().int().min(1).max(200).optional(),
     },
-    (a) => agentProblems(ctx, { instance: a.instance, q: a.query, status: a.status, limit: a.limit }),
+    (a) => agentProblems(ctx, scope, { instance: a.instance, q: a.query, status: a.status, limit: a.limit }),
   )
   tool(
     "get_problem",
     "Details of one problem: every workflow it hit (affectedWorkflows), and for one of them (selected: the most recently failed, or the one affectedWorkflowId names) the error, stack, the failed node's input, the workflow graph with the failed node and recent executions; sameTarget lists other problems at the same target (credential, host, called workflow or node) that failed for another reason or were split off by hand, open ones first, at most 50; sameTargetTotal counts them all. problemId may also be an affected workflow id, which is then the one selected.",
     { problemId: z.string().uuid(), affectedWorkflowId: z.string().uuid().optional() },
-    (a) => agentProblem(ctx, a.problemId, a.affectedWorkflowId),
+    (a) => agentProblem(ctx, scope, a.problemId, a.affectedWorkflowId),
   )
   tool(
     "get_failed_execution",
@@ -546,13 +558,13 @@ export function buildMcpServer(
       failureId: z.string().uuid().optional(),
       affectedWorkflowId: z.string().uuid().optional(),
     },
-    (a) => agentFailure(ctx, a.problemId, a.failureId, a.affectedWorkflowId),
+    (a) => agentFailure(ctx, scope, a.problemId, a.failureId, a.affectedWorkflowId),
   )
   tool(
     "get_instance_health",
-    "Health, version and last check of every n8n instance. health is unknown when the last collection could not read it or no collection runs now (unknownReason or healthDetail.notCollected says why); then lastKnownHealth and lastKnownAt are the last check that read it.",
+    "Health, version and last check of every n8n instance this connection reaches. health is unknown when the last collection could not read it or no collection runs now (unknownReason or healthDetail.notCollected says why); then lastKnownHealth and lastKnownAt are the last check that read it.",
     {},
-    () => agentInstances(ctx),
+    () => agentInstances(ctx, scope),
   )
   tool(
     "get_health_history",
@@ -567,7 +579,7 @@ export function buildMcpServer(
     async (a) => {
       const parsed = historyQuery.parse({ hours: a.hours, limit: a.limit, offset: a.offset, to: a.to })
       try {
-        return await healthHistory(ctx, { name: a.instance }, parsed)
+        return await healthHistory(ctx, { name: a.instance, reach: scope.reach }, parsed)
       } catch (e) {
         if (!(e instanceof HistoryError)) throw e
         if (e.code === "not_found") return null
@@ -575,57 +587,66 @@ export function buildMcpServer(
       }
     },
   )
-  tool(
-    "get_workers",
-    "The n8n-ops Workers (the agent n8n-ops runs on each n8n Docker host; not n8n queue workers): name, id, online (it called the server within the last 90 s), lastSeenAt, version, heartbeat (it reports round-trip time, failed calls, Docker checks and restarts) and the instances it serves. Names are not unique; use the id when two share one.",
-    {},
-    () => agentWorkers(ctx),
-  )
-  tool(
-    "get_worker_health_history",
-    `The health history of one n8n-ops Worker, to explain why it was offline or why its instances' health went unknown. Name it by worker (its name) or id. worker: online now, lastSeenAt, version, update (the image line when it runs an earlier release). check: how the history is made (description). historyStartsAt: time before it is not measured. summary: availability (online share of the time observed, which excludes time n8n-ops itself was not recording), offline time and periods, notRecordingMs (n8n-ops was not running or could not record; never the Worker's fault), restarts, Docker failing time, round-trip avg/max and failed calls as reported by the Worker. coverage: how much of the online time had round-trip and Docker measurements; heartbeat false means the Worker must be updated to report them. series: buckets (5 minutes up to 48 hours, 1 hour beyond). periods: the same, as spans for a chart. docker: the last Docker check (current when under 3 minutes old and the Worker is online). events, newest first: offline (with notRecordingMs and job: a job that was running then, a hint, never the cause), not-recording, restart (uptimeSecBefore: a lower bound of the earlier process's uptime) and docker (endUnknown: no check followed). to null: still going on. Paged: limit (default 50, up to ${RUNS_MAX}), offset, total, nextOffset; pass the returned window.to as to for the next pages; a row written late may still make an event appear twice or be skipped between pages. If total changes between calls, start again from offset 0.`,
-    {
-      worker: z.string().min(1).optional(),
-      id: z.string().uuid().optional(),
-      hours: z.number().int().min(1).max(HOURS_MAX).optional(),
-      limit: z.number().int().min(1).max(RUNS_MAX).optional(),
-      offset: z.number().int().min(0).max(OFFSET_MAX).optional(),
-      to: z.string().datetime({ offset: true }).optional(),
-    },
-    async (a) => {
-      if (!a.worker === !a.id) throw new Error("Give either worker (its name) or id (its id).")
-      const parsed = historyQuery.parse({ hours: a.hours, limit: a.limit, offset: a.offset, to: a.to })
-      try {
-        return await workerHealth(ctx, a.id ? { id: a.id } : { name: a.worker }, parsed)
-      } catch (e) {
-        if (!(e instanceof WorkerHealthError)) throw e
-        if (e.code === "not_found") return null
-        throw new Error(e.code === "ambiguous" ? `${e.message} Ids: ${e.ids.join(", ")}.` : e.message)
-      }
-    },
-  )
+  if (scope.admin) {
+    tool(
+      "get_workers",
+      "The n8n-ops Workers (the agent n8n-ops runs on each n8n Docker host; not n8n queue workers): name, id, online (it called the server within the last 90 s), lastSeenAt, version, heartbeat (it reports round-trip time, failed calls, Docker checks and restarts) and the instances it serves. Names are not unique; use the id when two share one.",
+      {},
+      () => agentWorkers(ctx),
+    )
+    tool(
+      "get_worker_health_history",
+      `The health history of one n8n-ops Worker, to explain why it was offline or why its instances' health went unknown. Name it by worker (its name) or id. worker: online now, lastSeenAt, version, update (the image line when it runs an earlier release). check: how the history is made (description). historyStartsAt: time before it is not measured. summary: availability (online share of the time observed, which excludes time n8n-ops itself was not recording), offline time and periods, notRecordingMs (n8n-ops was not running or could not record; never the Worker's fault), restarts, Docker failing time, round-trip avg/max and failed calls as reported by the Worker. coverage: how much of the online time had round-trip and Docker measurements; heartbeat false means the Worker must be updated to report them. series: buckets (5 minutes up to 48 hours, 1 hour beyond). periods: the same, as spans for a chart. docker: the last Docker check (current when under 3 minutes old and the Worker is online). events, newest first: offline (with notRecordingMs and job: a job that was running then, a hint, never the cause), not-recording, restart (uptimeSecBefore: a lower bound of the earlier process's uptime) and docker (endUnknown: no check followed). to null: still going on. Paged: limit (default 50, up to ${RUNS_MAX}), offset, total, nextOffset; pass the returned window.to as to for the next pages; a row written late may still make an event appear twice or be skipped between pages. If total changes between calls, start again from offset 0.`,
+      {
+        worker: z.string().min(1).optional(),
+        id: z.string().uuid().optional(),
+        hours: z.number().int().min(1).max(HOURS_MAX).optional(),
+        limit: z.number().int().min(1).max(RUNS_MAX).optional(),
+        offset: z.number().int().min(0).max(OFFSET_MAX).optional(),
+        to: z.string().datetime({ offset: true }).optional(),
+      },
+      async (a) => {
+        if (!a.worker === !a.id) throw new Error("Give either worker (its name) or id (its id).")
+        const parsed = historyQuery.parse({ hours: a.hours, limit: a.limit, offset: a.offset, to: a.to })
+        try {
+          return await workerHealth(ctx, a.id ? { id: a.id } : { name: a.worker }, parsed)
+        } catch (e) {
+          if (!(e instanceof WorkerHealthError)) throw e
+          if (e.code === "not_found") return null
+          throw new Error(e.code === "ambiguous" ? `${e.message} Ids: ${e.ids.join(", ")}.` : e.message)
+        }
+      },
+    )
+  }
   tool(
     "get_queue_status",
     "Queue metrics and queue worker health of instances in queue mode. With health unknown, the figures are from checkedAt, the last check. Each queue worker has, when its check read them: version, uptimeSec (of its container), memory {used, limit} in bytes (limit null: none set on the container) and concurrency {value, from: env, flag or default}; they are missing for workers of earlier releases.",
     {},
-    () => agentQueues(ctx),
+    () => agentQueues(ctx, scope),
   )
   tool(
     "get_backup_status",
-    "The last backup run of every instance, and the last one that ended ok or partial.",
+    "The last backup run of every instance this connection reaches, and the last one that ended ok or partial.",
     {},
-    () => agentBackups(ctx),
+    () => agentBackups(ctx, scope),
   )
   tool(
     "search_workflows",
-    `Find workflows across all instances by name, workflow ID, webhook path or tag, by name, then instance, then ID. Each result says which instance it is on, and whether access to that instance can be requested and with which scopes. Returns { workflows, total, nextOffset }: at most limit (default ${WORKFLOWS_DEFAULT}, up to ${WORKFLOWS_MAX}) from offset on; total counts every match. To see them all, call again with offset set to nextOffset until it is null. The pages hold every match only while the list does not change: a sync between calls can move a workflow across pages, even when total stays the same. If total changes between calls, start again from offset 0.`,
+    `Find workflows across the instances this connection reaches, by name, workflow ID, webhook path or tag, by name, then instance, then ID. Each result says which instance it is on, and whether access to that instance can be requested and with which scopes. Returns { workflows, total, nextOffset }: at most limit (default ${WORKFLOWS_DEFAULT}, up to ${WORKFLOWS_MAX}) from offset on; total counts every match. To see them all, call again with offset set to nextOffset until it is null. The pages hold every match only while the list does not change: a sync between calls can move a workflow across pages, even when total stays the same. If total changes between calls, start again from offset 0.`,
     {
       query: z.string().optional(),
       instance: z.string().optional(),
       limit: z.number().int().min(1).max(WORKFLOWS_MAX).optional(),
       offset: z.number().int().min(0).optional(),
     },
-    (a) => agentWorkflows(ctx, { q: a.query, instance: a.instance, limit: a.limit, offset: a.offset }),
+    (a) =>
+      agentWorkflows(ctx, scope, {
+        q: a.query,
+        instance: a.instance,
+        limit: a.limit,
+        offset: a.offset,
+        mayRequest: Boolean(access),
+      }),
   )
   if (!access) return server
 
@@ -739,7 +760,7 @@ export function mcpRoutes(ctx: Ctx, webDir?: string) {
       return done.value
     }
     const publicUrl = await publicBase(ctx, c.req.url)
-    const server = buildMcpServer(ctx, guard, {
+    const server = buildMcpServer(ctx, guard, scopeOf(c), {
       access: who.canRequestAccess ? { tokenId: who.id, publicUrl } : undefined,
       getAccess: () => accessAnswer(ctx, who, undefined),
       icons,

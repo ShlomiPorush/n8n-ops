@@ -41,6 +41,8 @@ import { zonedParts } from "./reports.ts"
 import { reserve, spoolDir, writeSpool } from "./spool.ts"
 import { enqueueJob, pendingJobs } from "./workers.ts"
 
+export const HIDDEN_BACKUP_ERROR = "The backup failed. An admin can see why."
+
 export { backupAlerts }
 
 const exec = promisify(execFile)

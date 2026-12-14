@@ -24,6 +24,8 @@ import { endMutes } from "../services/problems.ts"
 import { everything as anyInstance } from "../services/reach.ts"
 import { restRoutes } from "./agent.ts"
 
+const ALL_INSTANCES = { admin: true, reach: anyInstance }
+
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
 
@@ -233,16 +235,16 @@ describe("the Problems list", () => {
   })
 
   it("lists the agents' Problems most recently seen first, each with the workflows it hit", async () => {
-    const rows = await agentProblems(ctx, {})
+    const rows = await agentProblems(ctx, ALL_INSTANCES, {})
     expect(Array.isArray(rows)).toBe(true)
     expect(rows).toHaveLength(50)
     expect(workflowOf(rows[0])).toBe("Workflow 1")
     expect(rows[0]).toMatchObject({ workflows: 1, affectedTotal: 1, instances: ["alpha-n8n"] })
     expect(rows[0]).not.toHaveProperty("workflowName")
     expect(rows.map((r) => r.id)).not.toContain(ids.regression)
-    const filtered = await agentProblems(ctx, { instance: "Beta-n8n", status: "muted" })
+    const filtered = await agentProblems(ctx, ALL_INSTANCES, { instance: "Beta-n8n", status: "muted" })
     expect(filtered.map((r) => r.id)).toEqual([ids.muted])
-    expect(await agentProblems(ctx, { instance: "no such instance" })).toEqual([])
+    expect(await agentProblems(ctx, ALL_INSTANCES, { instance: "no such instance" })).toEqual([])
   })
 
   it("answers the agents' REST call with `{ data: [...] }`, a bare list and no total", async () => {
@@ -356,18 +358,18 @@ describe("a Problem that hit several workflows", () => {
 
   it("gives agents the execution of the workflow an old id names, else the latest of the whole Problem", async () => {
     const pid = multi[0]?.problemId ?? ""
-    expect(await agentFailure(ctx, multi[1]?.id ?? "")).toMatchObject({
+    expect(await agentFailure(ctx, ALL_INSTANCES, multi[1]?.id ?? "")).toMatchObject({
       executionId: "m-2",
       problemId: pid,
       affectedWorkflowId: multi[1]?.id,
       instanceName: "alpha-n8n",
     })
-    expect(await agentFailure(ctx, pid, undefined, multi[0]?.id)).toMatchObject({ executionId: "m-1" })
-    expect((await agentFailure(ctx, pid))?.problemId).toBe(pid)
-    const m1 = await agentFailure(ctx, pid, undefined, multi[0]?.id)
-    expect(await agentFailure(ctx, pid, m1?.id, multi[1]?.id)).toBeNull()
-    expect(await agentFailure(ctx, multi[1]?.id ?? "", m1?.id)).toBeNull()
-    const chosen = await agentProblem(ctx, pid, multi[2]?.id)
+    expect(await agentFailure(ctx, ALL_INSTANCES, pid, undefined, multi[0]?.id)).toMatchObject({ executionId: "m-1" })
+    expect((await agentFailure(ctx, ALL_INSTANCES, pid))?.problemId).toBe(pid)
+    const m1 = await agentFailure(ctx, ALL_INSTANCES, pid, undefined, multi[0]?.id)
+    expect(await agentFailure(ctx, ALL_INSTANCES, pid, m1?.id, multi[1]?.id)).toBeNull()
+    expect(await agentFailure(ctx, ALL_INSTANCES, multi[1]?.id ?? "", m1?.id)).toBeNull()
+    const chosen = await agentProblem(ctx, ALL_INSTANCES, pid, multi[2]?.id)
     expect(chosen && "selected" in chosen ? chosen.selected.nodeName : null).toBe("HTTP 2")
   })
 })

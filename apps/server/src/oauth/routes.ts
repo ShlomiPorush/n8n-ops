@@ -5,7 +5,7 @@ import { Hono } from "hono"
 import { z } from "zod"
 import type { Ctx } from "../context.ts"
 import { addressOf, incomingOf, limiter } from "../http/address.ts"
-import { requireUser } from "../http/middleware.ts"
+import { requireUser, roleMayRequestAccess } from "../http/middleware.ts"
 import { actorName, type Env } from "../http/types.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { own } from "../lib/owned-work.ts"
@@ -142,6 +142,11 @@ export function agentConnectRoutes(ctx: Ctx, agents: AgentConnect) {
     }
   }
 
+  const mayAllowAccess = (c: Context<Env>) => {
+    const who = c.get("actor")
+    return who.kind === "user" && roleMayRequestAccess(who.role)
+  }
+
   const sessionOf = (c: Context<Env>) => {
     const who = c.get("actor")
     return who.kind === "user" ? who.sessionId : null
@@ -162,6 +167,7 @@ export function agentConnectRoutes(ctx: Ctx, agents: AgentConnect) {
       redirect: it.redirect ? { host: it.redirect.host, loopback } : null,
       resource: it.resource,
       asked: it.asked.length ? it.asked : [SCOPES.read],
+      mayAllowAccess: mayAllowAccess(c),
       idleDays: (await ctx.settings.get("agents")).idleDays,
     })
   })
@@ -178,7 +184,9 @@ export function agentConnectRoutes(ctx: Ctx, agents: AgentConnect) {
     const name = it.client.clientId === CLI_CLIENT ? (it.label ?? "Script") : (it.client.clientName ?? "Unnamed agent")
     const granted = [
       SCOPES.read,
-      ...(body.data.scopes.includes(SCOPES.access) && it.asked.includes(SCOPES.access) ? [SCOPES.access] : []),
+      ...(body.data.scopes.includes(SCOPES.access) && it.asked.includes(SCOPES.access) && mayAllowAccess(c)
+        ? [SCOPES.access]
+        : []),
     ]
 
     const refused = it.asked.filter((s) => !granted.includes(s))

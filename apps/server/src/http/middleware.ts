@@ -51,8 +51,13 @@ export type SessionUser = {
 export const roleOf = (u: { role?: string | null }): Role =>
   u.role === "admin" || u.role === "operator" ? u.role : "viewer"
 
-export const ownerMayUseAgents = (owner: { role?: string | null; banned?: boolean | null }) =>
-  !owner.banned && roleOf(owner) === "admin"
+type Owner = { role?: string | null; banned?: boolean | null; twoFactorEnabled?: boolean | null }
+
+export const ownerMayUseAgents = (owner: Owner) => !owner.banned && owner.twoFactorEnabled === true
+
+export const roleMayRequestAccess = (role: Role) => role === "admin"
+
+export const ownerMayRequestAccess = (owner: Owner) => ownerMayUseAgents(owner) && roleMayRequestAccess(roleOf(owner))
 
 export const forbiddenAnswer = {
   error: "forbidden",
@@ -124,22 +129,28 @@ export function requireToken(ctx: Ctx, kind: "mcp" | "rest") {
     }
 
     const [found] = await ctx.db
-      .select({ token: apiTokens, owner: { role: user.role, banned: user.banned } })
+      .select({
+        token: apiTokens,
+        owner: { role: user.role, banned: user.banned, twoFactorEnabled: user.twoFactorEnabled },
+      })
       .from(apiTokens)
       .innerJoin(user, eq(user.id, apiTokens.userId))
       .where(and(eq(apiTokens.tokenHash, sha256(token)), isNull(apiTokens.revokedAt)))
     const row = found?.token
     if (row && row.kind === kind) {
-      if (found && !ownerMayUseAgents(found.owner)) return challenge("invalid_token")
+      if (!found || !ownerMayUseAgents(found.owner)) return challenge("invalid_token")
       await touch(ctx, row.id, row.lastUsedAt)
+      const owner = { id: row.userId, role: roleOf(found.owner) }
       c.set("actor", {
         kind: "token",
         id: row.id,
         name: row.name,
         tokenKind: kind,
-        canRequestAccess: row.canRequestAccess,
+        canRequestAccess: row.canRequestAccess && ownerMayRequestAccess(found.owner),
         manual: true,
+        owner,
       })
+      c.set("reach", await reachOf(ctx.db, owner))
       return next()
     }
     if (row || !ctx.agents) return refuse()
@@ -147,14 +158,17 @@ export function requireToken(ctx: Ctx, kind: "mcp" | "rest") {
     const agent = await ctx.agents.verify(token, kind)
     if (!agent.ok) return agent.reason === "insufficient" ? challenge("insufficient_scope") : refuse()
     await touch(ctx, agent.row.id, agent.row.lastUsedAt)
+    const owner = { id: agent.row.userId, role: roleOf(agent.account) }
     c.set("actor", {
       kind: "token",
       id: agent.row.id,
       name: agent.row.name,
       tokenKind: kind,
-      canRequestAccess: agent.canRequestAccess && agent.row.canRequestAccess,
+      canRequestAccess: agent.canRequestAccess && agent.row.canRequestAccess && ownerMayRequestAccess(agent.account),
       manual: false,
+      owner,
     })
+    c.set("reach", await reachOf(ctx.db, owner))
     return next()
   })
 }

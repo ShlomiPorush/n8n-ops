@@ -8,7 +8,6 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { ApiError } from "@/lib/api"
 import { loadView } from "@/lib/load-state"
-import { useRights } from "@/lib/me"
 import { sessionEnded } from "@/lib/session"
 import { AuthFrame } from "./auth/shared"
 
@@ -18,6 +17,7 @@ type ConnectRequest = {
   redirect: { host: string; loopback: boolean } | null
   resource: "mcp" | "rest"
   asked: ("ops:read" | "ops:access")[]
+  mayAllowAccess: boolean
   idleDays: number
 }
 
@@ -36,12 +36,10 @@ async function call<T>(uid: string, path: string, body?: unknown): Promise<T> {
 
 export function ConnectApprovePage() {
   const { uid = "" } = useParams()
-  const { admin } = useRights()
   const request = useQuery({
     queryKey: ["connect", uid],
     queryFn: () => call<ConnectRequest>(uid, "request"),
     retry: false,
-    enabled: admin,
   })
   const [access, setAccess] = useState(true)
   const [state, setState] = useState<"open" | "busy" | "approved" | "denied">("open")
@@ -55,7 +53,7 @@ export function ConnectApprovePage() {
     try {
       const { redirectTo } = await call<{ redirectTo: string }>(uid, "decision", {
         approve,
-        scopes: ["ops:read", ...(approve && access ? ["ops:access"] : [])],
+        scopes: ["ops:read", ...(approve && access && request.data?.mayAllowAccess ? ["ops:access"] : [])],
       })
       setState(approve ? "approved" : "denied")
       window.location.assign(redirectTo)
@@ -85,12 +83,7 @@ export function ConnectApprovePage() {
         ) : undefined
       }
     >
-      {!admin ? (
-        <Alert variant="warn">
-          <AlertTitle>Only an admin can connect an agent</AlertTitle>
-          <AlertDescription>Ask an admin to start the connection in the agent and approve it.</AlertDescription>
-        </Alert>
-      ) : ended ? (
+      {ended ? (
         <Alert variant="warn">
           <AlertTitle>This request is no longer open</AlertTitle>
           <AlertDescription>Requests last 10 minutes. Start the connection again in your agent.</AlertDescription>
@@ -157,7 +150,13 @@ export function ConnectApprovePage() {
                 </FieldDescription>
               </FieldContent>
             </Field>
-            {r.asked.includes("ops:access") && (
+            {r.asked.includes("ops:access") && !r.mayAllowAccess && (
+              <p className="text-small text-muted-foreground">
+                The agent also asked to request access to n8n instances. Your role does not allow it, so it can only
+                read.
+              </p>
+            )}
+            {r.asked.includes("ops:access") && r.mayAllowAccess && (
               <Field orientation="horizontal">
                 <Checkbox id="connect-access" checked={access} onCheckedChange={(v) => setAccess(v === true)} />
                 <FieldContent>

@@ -90,7 +90,7 @@ describe("the Access list", () => {
       .slice(0, MAX_ENDED_LISTED)
     const expected = [...inserted.filter((r) => isLive(r.status)), ...expectedEnded].sort(newestFirst)
 
-    const listed = await listAccess(ctx)
+    const listed = await listAccess(ctx, { userId: "", act: null })
     expect(listed.filter((r) => isLive(r.status))).toHaveLength(live.length)
     expect(listed.filter((r) => !isLive(r.status))).toHaveLength(MAX_ENDED_LISTED)
     expect(listed.map((r) => r.id)).toEqual(expected.map((r) => r.id))
@@ -109,7 +109,7 @@ describe("the pages of ended requests", () => {
     const pages: Awaited<ReturnType<typeof listEndedAccess>>[] = []
     let before: string | undefined
     do {
-      const page = await listEndedAccess(ctx, before)
+      const page = await listEndedAccess(ctx, { userId: "", act: null }, before)
       pages.push(page)
       before = page.next ?? undefined
     } while (before && pages.length < 10)
@@ -179,7 +179,7 @@ describe("the pages of ended requests", () => {
   })
 
   it("leave the first load of the Access list as it was", async () => {
-    const listed = await listAccess(ctx)
+    const listed = await listAccess(ctx, { userId: "", act: null })
     const ended = listed.filter((r) => r.status !== "pending" && r.status !== "approved").map((r) => r.id)
     expect(ended).toEqual((await endedInOrder()).slice(0, MAX_ENDED_LISTED))
   })

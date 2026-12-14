@@ -7,12 +7,16 @@ import {
   AccessError,
   type AccessInstanceRow,
   approveAccess,
+  approverEmails,
   type DraftChange,
   denyAccess,
   differsFromAsked,
   editDraft,
   instancesOf,
+  mayDecideNow,
+  NOT_YOURS,
   nameIn,
+  reachableChannels,
 } from "./access.ts"
 import { availableChannels, channelsFor, dueChannels } from "./access-channels.ts"
 import { sendRouted, topicGoneNote } from "./alert-routing.ts"
@@ -30,8 +34,10 @@ import {
   render,
   type Safe,
 } from "./email-layout.ts"
+import { UsersBusyError } from "./reach.ts"
 import { sendEmail } from "./reports.ts"
 import { clip, html, type InlineButton, isMessageGone, TelegramHtml, telegramPlainText } from "./telegram.ts"
+import { linkedPresser } from "./telegram-link.ts"
 
 export type InstanceInfo = {
   position: number
@@ -528,7 +534,7 @@ async function requestsWith(ctx: Ctx, where: SQL | undefined) {
       instances: list.map(instanceInfo),
       changed: differsFromAsked(r, list),
     }
-    return { r, info }
+    return { r, info, ids: list.map((c) => c.instanceId) }
   })
 }
 
@@ -541,11 +547,12 @@ export async function notifyAccess(ctx: Ctx) {
   const now = Date.now()
 
   const waiting = await requestsWith(ctx, eq(accessRequests.status, "pending"))
-  for (const { r, info } of waiting) {
+  for (const { r, info, ids } of waiting) {
     if (r.decideBy.getTime() < now) continue
+    const here = await reachableChannels(ctx, ids)
     const sent = { telegram: r.telegramMessageId !== null, email: r.emailSentAt !== null }
     const due = dueChannels(
-      channelsFor(r.notifyChoice, defaultNotify, available),
+      channelsFor(r.notifyChoice, defaultNotify, here),
       sent,
       r.notifyFailed,
       now,
@@ -576,14 +583,23 @@ export async function notifyAccess(ctx: Ctx) {
       }
     }
     if (due.includes("email")) {
-      try {
-        await sendEmail(ctx, renderAccessEmail(info, link, dates))
+      const mail = renderAccessEmail(info, link, dates)
+      const tried = new Set<string>()
+      const refused: string[] = []
+      for (;;) {
+        const next = (await approverEmails(ctx.db, ids)).find((address) => !tried.has(address))
+        if (!next) break
+        tried.add(next)
+        await sendEmail(ctx, mail, {}, [next]).catch((e: Error) => refused.push(e.message))
+      }
+      if (refused.length) {
+        errors.push(`Email: ${refused.length} of ${tried.size} not sent`)
+        ctx.log.warn("access request email not sent", { requestId: r.id, errors: refused })
+      }
+      if (refused.length < tried.size) {
         patch.emailSentAt = new Date()
         delete failed.email
-      } catch (e) {
-        errors.push(`Email: ${(e as Error).message}`)
-        failed.email = new Date().toISOString()
-      }
+      } else if (tried.size) failed.email = new Date().toISOString()
     }
     patch.notifyFailed = failed
     patch.notifyError = errors.length ? errors.join("; ") : null
@@ -662,18 +678,7 @@ async function closeOutdated(ctx: Ctx) {
   }
 }
 
-export function isApprover(
-  approvers: string[],
-  chatId: string,
-  from: { id: number; username?: string } | undefined,
-): boolean {
-  if (!from) return false
-  const id = String(from.id)
-  const username = from.username ? `@${from.username}`.toLowerCase() : null
-  const listed = approvers.map((a) => a.trim()).filter(Boolean)
-  if (listed.length) return listed.some((a) => a === id || (username !== null && a.toLowerCase() === username))
-  return id === chatId
-}
+const BUSY = "n8n-ops is saving a change to users. Press again in a moment."
 
 export type AccessPress =
   | { action: "approve"; id: string; revision: number; full: boolean }
@@ -728,20 +733,29 @@ export async function handleAccessCallback(
 ): Promise<boolean> {
   const press = parsePress(cb.data)
   if (!press) return false
-  const who = cb.from?.username ? `@${cb.from.username}` : String(cb.from?.id ?? "someone")
-  const { telegramApprovers } = await ctx.settings.get("access")
-  if (!isApprover(telegramApprovers, tg.chatId, cb.from)) {
+  const presser = await linkedPresser(ctx, cb.from?.id)
+  const refuse = async (reason: "not linked" | "role" | "instances", answer: string) => {
+    const who = cb.from?.username ? `@${cb.from.username}` : String(cb.from?.id ?? "someone")
     await ctx.audit({
-      actor: `telegram:${who}`,
+      actor: presser?.username ?? `telegram:${who}`,
       action: "Access decision refused",
       target: press.id,
       via: "telegram",
-      details: { reason: "not an approver", telegramUserId: cb.from?.id ?? null },
+      details: { reason, telegramUserId: cb.from?.id ?? null },
     })
-    await tg.api.answerCallback(cb.id, "Only approvers set in n8n-ops can decide access requests.")
+    await tg.api.answerCallback(cb.id, answer)
     return true
   }
-  const decider = { by: `telegram:${who}`, via: "telegram" as const }
+  if (!presser) return refuse("not linked", "Link your Telegram on your n8n-ops Account page to use these buttons.")
+  if (!presser.mayAct) return refuse("role", "Your role does not allow this. Ask an admin.")
+  const decider = { by: presser.username, via: "telegram" as const, acting: { user: presser.id } }
+  try {
+    if (!(await mayDecideNow(ctx, press.id, decider.acting))) return refuse("instances", clip(NOT_YOURS, 190))
+  } catch (e) {
+    if (!(e instanceof UsersBusyError)) throw e
+    await tg.api.answerCallback(cb.id, BUSY)
+    return true
+  }
   if (press.action === "edit" || press.action === "done") {
     await tg.api.answerCallback(cb.id, press.action === "edit" ? "Change the request, then Done" : "Done")
     await redrawWaiting(ctx, press.id, press.action === "edit" ? "edit" : "decide")
@@ -749,11 +763,12 @@ export async function handleAccessCallback(
   }
   if (press.action === "change") {
     try {
-      await editDraft(ctx, press.id, press.revision, press.change)
+      await editDraft(ctx, press.id, press.revision, press.change, decider)
       await tg.api.answerCallback(cb.id, "Changed")
     } catch (e) {
-      if (!(e instanceof AccessError)) throw e
-      await tg.api.answerCallback(cb.id, clip(e.message, 190))
+      if (!(e instanceof AccessError || e instanceof UsersBusyError)) throw e
+      if (e instanceof AccessError && e.code === "not_yours") return refuse("instances", clip(NOT_YOURS, 190))
+      await tg.api.answerCallback(cb.id, clip(e instanceof UsersBusyError ? BUSY : e.message, 190))
     }
     await redrawWaiting(ctx, press.id, "edit")
     await closeTelegramMessages(ctx)
@@ -772,7 +787,12 @@ export async function handleAccessCallback(
     else await denyAccess(ctx, press.id, decider)
     await tg.api.answerCallback(cb.id, press.action === "approve" ? "Access approved" : "Request denied")
   } catch (e) {
+    if (e instanceof UsersBusyError) {
+      await tg.api.answerCallback(cb.id, BUSY)
+      return true
+    }
     if (!(e instanceof AccessError)) throw e
+    if (e.code === "not_yours") return refuse("instances", clip(NOT_YOURS, 190))
     await tg.api.answerCallback(cb.id, clip(e.message, 190))
     if (e.code === "request_changed") await redrawWaiting(ctx, press.id, "decide")
   }

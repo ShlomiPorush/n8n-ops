@@ -53,9 +53,7 @@ import { cn } from "@/lib/utils"
 const tabs = operate.slice(0, 4)
 const pagesOf = (shown: ReturnType<typeof pageGroupsFor>): SearchPage[] =>
   shown.flatMap((g) => g.items.map((i) => ({ to: i.to, label: i.label, group: g.label })))
-const adminPages = pagesOf(pageGroupsFor(true))
-const otherPages = pagesOf(pageGroupsFor(false))
-const useSearchPages = () => (useRights().admin ? adminPages : otherPages)
+const useSearchPages = () => pagesOf(pageGroupsFor(useRights()))
 
 type Summary = {
   openProblems: number
@@ -332,7 +330,8 @@ function SectionsFlyout({ children, label }: { children: React.ReactElement<Reac
 function SideNav({ nav }: { nav: ReturnType<typeof useNavFolded> }) {
   const { pathname } = useLocation()
   const counts = useCounts()
-  const { admin } = useRights()
+  const rights = useRights()
+  const { admin } = rights
   const workers = counts.summary?.workers
   return (
     <nav
@@ -348,7 +347,7 @@ function SideNav({ nav }: { nav: ReturnType<typeof useNavFolded> }) {
         />
       )}
 
-      {groupsFor(admin).map((g) => (
+      {groupsFor(rights).map((g) => (
         <div key={g.label} className="flex flex-col items-center gap-0.5 side:items-stretch">
           <div className="hidden px-3 pt-2.5 pb-1 text-meta font-semibold text-muted-foreground side:block">
             {g.label}
@@ -591,7 +590,7 @@ function PhoneTopBar() {
 function TabBar() {
   const { pathname } = useLocation()
   const counts = useCounts()
-  const groups = groupsFor(useRights().admin)
+  const groups = groupsFor(useRights())
   const [more, setMore] = useState(false)
   useOverlayHistory(more, () => setMore(false))
   const navigateFromSheet = useNavigateFromOverlay()

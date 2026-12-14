@@ -197,7 +197,7 @@ describe("releasing access with a summary", () => {
     expect((await stored(id)).summary).toBe("First")
 
     const revoked = await approved()
-    await revokeAccess(ctx, revoked.id, { by: "shlomi", via: "web" })
+    await revokeAccess(ctx, revoked.id, { by: "shlomi", via: "web", acting: null })
     await expect(releaseAccess(ctx, tokenId, revoked.id, "Too late")).rejects.toMatchObject({ code: "not_active" })
     const row = await stored(revoked.id)
     expect(row.status).toBe("revoked")
@@ -362,7 +362,7 @@ describe("calls made with the access", () => {
       status: 403,
       refused: "Needs workflow:delete",
     })
-    const detail = await getAccess(ctx, id)
+    const detail = await getAccess(ctx, id, { userId: "", act: null })
     expect(detail).toMatchObject({ callCount: 3, refusedCount: 1 })
     expect(detail?.calls).toHaveLength(3)
   })

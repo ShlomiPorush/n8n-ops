@@ -174,7 +174,6 @@ export const sections = {
     notifyTelegram: z.boolean(),
     notifyEmail: z.boolean(),
     defaultNotify: z.array(z.enum(accessChannels)).min(1),
-    telegramApprovers: z.array(z.string()),
   }),
   agents: z.object({
     enabled: z.boolean(),
@@ -253,7 +252,6 @@ export const defaults: { [K in SectionName]: Section<K> } = {
     notifyTelegram: true,
     notifyEmail: true,
     defaultNotify: ["telegram", "email"],
-    telegramApprovers: [],
   },
   agents: { enabled: false, idleDays: 90 },
   security: { lifetimeHours: 24, idleTimeout: true, idleMinutes: 60, maxHours: 12 },

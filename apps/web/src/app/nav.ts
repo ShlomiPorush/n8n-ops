@@ -34,13 +34,13 @@ export const system: NavItem[] = [
 ]
 const operateGroup = { label: "Operate", items: operate }
 export const groups = [operateGroup, { label: "Agents", items: agents }, { label: "System", items: system }]
-const otherGroups = [operateGroup, { label: "Agents", items: [connectedAgents] }]
-export const groupsFor = (admin: boolean) => (admin ? groups : otherGroups)
+type Rights = { admin: boolean; act: boolean }
+export const groupsFor = ({ admin, act }: Rights) =>
+  admin ? groups : [operateGroup, { label: "Agents", items: act ? agents : [connectedAgents] }]
 export const personal: NavItem[] = [{ to: "/account", label: "Account", icon: UserRound }]
 const you = { label: "You", items: personal }
 export const pageGroups = [...groups, you]
-const otherPageGroups = [...otherGroups, you]
-export const pageGroupsFor = (admin: boolean) => (admin ? pageGroups : otherPageGroups)
+export const pageGroupsFor = (rights: Rights) => [...groupsFor(rights), you]
 
 export const isActive = (item: NavItem, pathname: string) =>
   item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(`${item.to}/`)

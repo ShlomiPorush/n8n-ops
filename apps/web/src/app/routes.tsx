@@ -19,6 +19,10 @@ function AdminOnly() {
   return useRights().admin ? <Outlet /> : <Navigate to="/" replace />
 }
 
+function ActOnly() {
+  return useRights().act ? <Outlet /> : <Navigate to="/" replace />
+}
+
 export const routes: RouteObject[] = [
   { index: true, element: <OverviewPage /> },
   { path: "problems/:id?", element: <ProblemsPage /> },
@@ -28,6 +32,7 @@ export const routes: RouteObject[] = [
   { path: "account", element: <AccountPage /> },
   { path: "agents", element: <AgentsPage /> },
   { path: "settings/account", element: <Navigate to="/account" replace /> },
+  { element: <ActOnly />, children: [{ path: "access/:id?", element: <AccessPage /> }] },
   {
     element: <AdminOnly />,
     children: [
@@ -35,7 +40,6 @@ export const routes: RouteObject[] = [
       { path: "instances/:id/setup", element: <InstanceSetupPage /> },
       { path: "backups/:id/runs/:runId/:kind?/:itemId?", element: <ArchivePage /> },
       { path: "backups/:id/versions/:restoreId/:kind?/:itemId?", element: <ArchivePage /> },
-      { path: "access/:id?", element: <AccessPage /> },
       { path: "workers", element: <WorkersPage /> },
       { path: "settings/tokens", element: <Navigate to="/agents" replace /> },
       { path: "settings/:section?", element: <SettingsPage /> },

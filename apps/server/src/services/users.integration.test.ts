@@ -11,6 +11,8 @@ import { createAuthSource } from "../auth/current.ts"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import {
+  accessRequestInstances,
+  accessRequests,
   affectedWorkflows,
   apiTokens,
   auditLog,
@@ -30,6 +32,7 @@ import { USER_ROUTES } from "../http/user-policy.ts"
 import { advisoryLocks } from "../lib/advisory-locks.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSettings } from "../lib/settings.ts"
+import { approverEmails, unheardCount } from "./access.ts"
 import { changeRole, registerInviteLinks, UserChangeError } from "./users.ts"
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
@@ -455,7 +458,11 @@ describe("instance reach", () => {
     const s = await setUp()
     const d = await twoInstances(s.db)
     const viewer = await s.accept(s.owner.cookie, "Vic", "viewer", true, { all: false, ids: [d.alpha.id] })
+    const operator = await s.accept(s.owner.cookie, "Opal", "operator", true, { all: false, ids: [d.alpha.id] })
     const shown: Record<string, string[]> = {
+      "GET /api/access": ["/api/access"],
+      "GET /api/access/:id": [],
+      "GET /api/access/ended": ["/api/access/ended"],
       "GET /api/account/telegram": ["/api/account/telegram"],
       "GET /api/admin/agents": ["/api/admin/agents"],
       "GET /api/admin/tokens": ["/api/admin/tokens"],
@@ -481,12 +488,14 @@ describe("instance reach", () => {
       .filter(([key, need]) => key.startsWith("GET ") && need !== "admin")
       .map(([key]) => key)
     expect(Object.keys(shown).sort()).toEqual(reads.sort())
-    for (const path of Object.values(shown).flat()) {
-      const res = await s.call("GET", path, { cookie: viewer.cookie })
-      const body = await res.text()
-      expect(res.status, path).toBe(200)
-      expect(body, path).not.toMatch(HIDDEN)
-    }
+    for (const [key, paths] of Object.entries(shown))
+      for (const path of paths) {
+        const who = USER_ROUTES[key as keyof typeof USER_ROUTES] === "act" ? operator : viewer
+        const res = await s.call("GET", path, { cookie: who.cookie })
+        const body = await res.text()
+        expect(res.status, path).toBe(200)
+        expect(body, path).not.toMatch(HIDDEN)
+      }
     const shared = (await (await s.call("GET", `/api/problems/${d.shared.id}`, { cookie: viewer.cookie })).json()) as {
       errorMessage: string
       instances: string[]
@@ -623,7 +632,7 @@ describe("agents per user", () => {
       cookie: op.cookie,
       json: { name: "asks", kind: "rest", canRequestAccess: true },
     })
-    expect(asking.status).toBe(403)
+    expect(asking.status).toBe(200)
     const { token } = await tokenOf(s, op.cookie, "olga-script")
     const read = (path: string) => s.call("GET", path, { bearer: token })
     for (const path of [
@@ -687,5 +696,118 @@ describe("agents per user", () => {
     expect((await s.call("GET", "/api/v1/instances", { bearer: mine.token })).status).toBe(200)
     expect((await s.call("POST", `/api/users/${viewer.id}/disable`, { cookie: s.owner.cookie })).status).toBe(200)
     expect((await s.call("GET", "/api/v1/instances", { bearer: mine.token })).status).toBe(401)
+  })
+})
+
+describe("access requests per user", () => {
+  it("shows and lets a user decide only the requests on instances they act on, and mails those who may", async () => {
+    const s = await setUp()
+    const d = await twoInstances(s.db)
+    await s.db.update(instances).set({
+      apiKeyEnc: "stored",
+      scopes: ["workflow:read"],
+      version: "2.20.0",
+      setupState: "complete",
+      chosenCapabilities: ["monitor", "agents"],
+      agentAccess: { enabled: true, scopes: ["workflow:read"] },
+    })
+    const op = await s.accept(s.owner.cookie, "Olga", "operator", true, { all: false, ids: [d.alpha.id] })
+    const viewer = await s.accept(s.owner.cookie, "Vic", "viewer", true, { all: false, ids: [d.alpha.id] })
+    const tokenOf = async (cookie: string, name: string) =>
+      s.call("POST", "/api/admin/tokens", { cookie, json: { name, kind: "rest", canRequestAccess: true } })
+    expect((await tokenOf(viewer.cookie, "vic-asks")).status).toBe(403)
+    const mine = await tokenOf(op.cookie, "olga-asks")
+    expect(mine.status).toBe(200)
+    const { id: olgaToken } = (await mine.json()) as { id: string }
+    const theirs = await tokenOf(s.owner.cookie, "admin-asks")
+    const { id: adminToken } = (await theirs.json()) as { id: string }
+    const request = async (tokenId: string, on: (typeof d.alpha)[]) => {
+      const [made] = await s.db
+        .insert(accessRequests)
+        .values({
+          tokenId,
+          reason: "check a workflow",
+          requestedMinutes: 15,
+          minutes: 15,
+          decideBy: new Date(Date.now() + 3_600_000),
+        })
+        .returning()
+      if (!made) throw new Error("no request")
+      await s.db.insert(accessRequestInstances).values(
+        on.map((i, position) => ({
+          requestId: made.id,
+          instanceId: i.id,
+          instanceName: i.name,
+          position,
+          requestedScopes: ["workflow:read"],
+          requestedWorkflowIds: [],
+          scopes: ["workflow:read"],
+          workflowIds: [],
+        })),
+      )
+      return made.id
+    }
+    const own = await request(olgaToken, [d.alpha])
+    const onAlpha = await request(adminToken, [d.alpha])
+    const both = await request(adminToken, [d.alpha, d.beta])
+    const listed = async (cookie: string) =>
+      ((await (await s.call("GET", "/api/access", { cookie })).json()) as { id: string }[]).map((r) => r.id).sort()
+    expect(await listed(op.cookie)).toEqual([own, onAlpha].sort())
+    expect(await listed(s.owner.cookie)).toEqual([own, onAlpha, both].sort())
+    expect((await s.call("GET", `/api/access/${both}`, { cookie: op.cookie })).status).toBe(404)
+    expect((await s.call("GET", "/api/access", { cookie: viewer.cookie })).status).toBe(403)
+    const summary = await s.call("GET", "/api/overview/summary", { cookie: op.cookie })
+    expect(((await summary.json()) as { pendingAccess: number }).pendingAccess).toBe(2)
+
+    expect(await approverEmails(s.db, [d.alpha.id])).toContain("olga@example.com")
+    expect(await approverEmails(s.db, [d.alpha.id, d.beta.id])).not.toContain("olga@example.com")
+    expect(await approverEmails(s.db, [d.alpha.id])).not.toContain("vic@example.com")
+
+    const detail = async (cookie: string, id: string) =>
+      (await (await s.call("GET", `/api/access/${id}`, { cookie })).json()) as {
+        canDecide: boolean
+        editor?: { maxMinutes: number }
+      }
+    expect(await detail(op.cookie, onAlpha)).toMatchObject({ canDecide: true, editor: { maxMinutes: 240 } })
+    expect(await detail(s.owner.cookie, both)).toMatchObject({ canDecide: true })
+    const attention = (await (await s.call("GET", "/api/overview/attention", { cookie: op.cookie })).json()) as {
+      items: { kind: string; id: string; canDecide?: boolean }[]
+    }
+    expect(attention.items.filter((i) => i.kind === "access").map((i) => [i.id, i.canDecide])).toEqual(
+      expect.arrayContaining([
+        [own, true],
+        [onAlpha, true],
+      ]),
+    )
+
+    const post = (cookie: string, path: string, json: unknown = {}) => s.call("POST", path, { cookie, json })
+    for (const action of ["deny", "revoke"]) {
+      const refused = await post(op.cookie, `/api/access/${both}/${action}`)
+      expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([403, "not_yours"])
+    }
+    expect((await post(op.cookie, `/api/access/${onAlpha}/deny`)).status).toBe(200)
+
+    await s.db.delete(userInstances).where(eq(userInstances.userId, op.id))
+    const lost = await post(s.owner.cookie, `/api/access/${own}/approve`, { revision: 0 })
+    expect([lost.status, ((await lost.json()) as { error: string }).error]).toEqual([409, "owner_out_of_reach"])
+    const [still] = await s.db.select().from(accessRequests).where(eq(accessRequests.id, own))
+    expect(still?.status).toBe("pending")
+    const hidden = await post(op.cookie, `/api/access/${onAlpha}/deny`)
+    expect([hidden.status, ((await hidden.json()) as { error: string }).error]).toEqual([403, "not_yours"])
+
+    await s.db.insert(userInstances).values({ userId: op.id, instanceId: d.alpha.id })
+    await s.ctx.settings.set("email", { ...(await s.ctx.settings.get("email")), smtpHost: "smtp.invalid" })
+    await s.ctx.settings.set("general", {
+      ...(await s.ctx.settings.get("general")),
+      publicUrl: "https://ops.example.com",
+    })
+    await s.ctx.settings.set("access", { ...(await s.ctx.settings.get("access")), notifyEmail: true })
+    expect(
+      await unheardCount(s.ctx, [
+        { ids: [d.alpha.id], choice: null },
+        { ids: [d.alpha.id, d.beta.id], choice: null },
+        { ids: [d.alpha.id], choice: ["telegram"] },
+      ]),
+    ).toBe(1)
   })
 })

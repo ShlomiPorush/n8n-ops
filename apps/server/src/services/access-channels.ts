@@ -5,9 +5,10 @@ export async function availableChannels(ctx: Ctx): Promise<AccessChannel[]> {
   const access = await ctx.settings.get("access")
   const telegram = await ctx.settings.get("telegram")
   const email = await ctx.settings.get("email")
+  const { publicUrl } = await ctx.settings.get("general")
   const ready: Record<AccessChannel, boolean> = {
     telegram: access.notifyTelegram && Boolean(telegram.botTokenEnc && telegram.chatId),
-    email: access.notifyEmail && Boolean(email.smtpHost && email.recipients.length),
+    email: access.notifyEmail && Boolean(email.smtpHost && publicUrl),
   }
   return accessChannels.filter((c) => ready[c])
 }

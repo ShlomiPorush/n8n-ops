@@ -333,7 +333,7 @@ export const forms: Record<string, { title: string; description: string; fields:
       {
         name: "notifyEmail",
         label: "Email requests",
-        hint: "To the recipients set under Email Reports, with a link to decide here.",
+        hint: "To each user who may decide the request, at the email set on their user, with a link to decide here.",
         type: "switch",
       },
       {
@@ -341,14 +341,6 @@ export const forms: Record<string, { title: string; description: string; fields:
         label: "Default channels",
         hint: "Where a request goes when the agent does not choose one, or chooses one that is off. Only channels turned on above are used. Every request also shows here.",
         type: "channels",
-      },
-      {
-        name: "telegramApprovers",
-        label: "Who may approve in Telegram",
-        hint: "Telegram user IDs or @usernames; press Enter after each. Empty: only you, when the chat is a private chat with you; nobody in a group.",
-        placeholder: "123456789 or @name",
-        type: "list",
-        needs: "notifyTelegram",
       },
     ],
   },

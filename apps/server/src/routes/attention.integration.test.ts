@@ -78,7 +78,7 @@ beforeAll(async () => {
     audit: createAudit(database.db),
     events: new EventEmitter(),
     log: { info: () => {}, error: () => {} },
-    settings: { forInstance: async () => ({ healthIntervalSec: 60 }) },
+    settings: { forInstance: async () => ({ healthIntervalSec: 60 }), get: async () => ({}) },
   } as unknown as Ctx
   const inserted = await database.db
     .insert(instances)
@@ -234,7 +234,7 @@ afterAll(async () => {
 
 describe("Needs attention", () => {
   it("lists a new problem and a regression seen before more problems than the list holds that do not count", async () => {
-    const a = await attention(ctx, { admin: true, reach: everything })
+    const a = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     const listed = a.items.flatMap((i) => (i.kind === "problem" ? [i] : []))
     expect(listed.map((p) => [p.id, p.reason, p.status, p.tone])).toEqual([
       [ids.new, "new", "open", "fail"],
@@ -244,7 +244,7 @@ describe("Needs attention", () => {
   })
 
   it("gives each item its tone and what its action needs, the worst first", async () => {
-    const a = await attention(ctx, { admin: true, reach: everything })
+    const a = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     const brief = a.items
       .filter((i) => i.kind !== "problem")
       .map((i) => ({
@@ -299,7 +299,7 @@ describe("Needs attention", () => {
   })
 
   it("lists checks that could not run apart from the items", async () => {
-    const a = await attention(ctx, { admin: true, reach: everything })
+    const a = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     expect(a.unchecked.map((u) => [u.kind, u.name, u.detail])).toEqual(
       expect.arrayContaining([
         ["health", "new-n8n", "Health unknown"],
@@ -311,11 +311,11 @@ describe("Needs attention", () => {
   })
 
   it("lists an old Problem that a new workflow joined, once, saying how many workflows it hit", async () => {
-    const before = await attention(ctx, { admin: true, reach: everything })
+    const before = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     const old = await problem(ids["alpha-n8n"] as string, { firstSeen: ago(5 * day), lastSeen: ago(30 * minute) })
     await problem(ids["warn-n8n"] as string, { firstSeen: ago(20 * minute), lastSeen: ago(20 * minute) }, old.problemId)
     await problem(ids["warn-n8n"] as string, { firstSeen: ago(10 * minute), lastSeen: ago(10 * minute) }, old.problemId)
-    const a = await attention(ctx, { admin: true, reach: everything })
+    const a = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     const items = a.items.flatMap((i) => (i.kind === "problem" && i.id === old.problemId ? [i] : []))
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({
@@ -344,12 +344,20 @@ describe("Needs attention", () => {
       await blocker.begin(async (tx) => {
         await tx`lock table affected_workflows in access exclusive mode`
         const answers = await Promise.all(
-          [1, 2, 3, 4].map(() => attention(quiet, { admin: true, reach: everything }, { timeout: 500 })),
+          [1, 2, 3, 4].map(() =>
+            attention(
+              quiet,
+              { admin: true, reach: everything, viewer: { userId: "", act: everything } },
+              { timeout: 500 },
+            ),
+          ),
         )
         expect(answers.map((a) => a.failed)).toEqual([["problems"], ["problems"], ["problems"], ["problems"]])
         expect(await held()).toBe(1)
       })
-      expect((await attention(quiet, { admin: true, reach: everything })).failed).toEqual([])
+      expect(
+        (await attention(quiet, { admin: true, reach: everything, viewer: { userId: "", act: everything } })).failed,
+      ).toEqual([])
       expect(await held()).toBe(0)
     } finally {
       await blocker.end()
@@ -357,11 +365,11 @@ describe("Needs attention", () => {
   })
 
   it("counts every new problem in the total and the tone, also those past the list", async () => {
-    const before = await attention(ctx, { admin: true, reach: everything })
+    const before = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     const more = PROBLEMS_SHOWN + 5
     for (let i = 0; i < more; i++)
       await problem(ids["alpha-n8n"] as string, { firstSeen: ago(hour), lastSeen: ago(hour + i * 1000) })
-    const a = await attention(ctx, { admin: true, reach: everything })
+    const a = await attention(ctx, { admin: true, reach: everything, viewer: { userId: "", act: everything } })
     const listed = a.items.filter((i) => i.kind === "problem")
     expect(listed).toHaveLength(PROBLEMS_SHOWN)
     expect(a.total).toBe(before.total + more)

@@ -7,12 +7,12 @@ export type Need = "admin" | "act" | "read"
 const ID = ":id{[0-9a-fA-F-]{36}}"
 
 export const USER_ROUTES: Record<string, Need> = {
-  "GET /api/access": "admin",
-  "GET /api/access/ended": "admin",
-  "GET /api/access/:id": "admin",
-  "POST /api/access/:id/approve": "admin",
-  "POST /api/access/:id/deny": "admin",
-  "POST /api/access/:id/revoke": "admin",
+  "GET /api/access": "act",
+  "GET /api/access/ended": "act",
+  "GET /api/access/:id": "act",
+  "POST /api/access/:id/approve": "act",
+  "POST /api/access/:id/deny": "act",
+  "POST /api/access/:id/revoke": "act",
 
   "GET /api/account/telegram": "read",
   "POST /api/account/telegram/link": "read",

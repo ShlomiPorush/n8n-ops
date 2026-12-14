@@ -27,6 +27,7 @@ export type AttentionItem = { tone: Tone } & (
   | { kind: "instance"; id: string; name: string; health: string; detail: string; at: string | null }
   | { kind: "backup"; id: string; name: string; detail: string; running: boolean; at: string | null }
   | { kind: "worker"; id: string; name: string; at: string | null }
+  | { kind: "approvers"; id: string; name: string; detail: string; at: null }
   | {
       kind: "access"
       id: string
@@ -35,6 +36,7 @@ export type AttentionItem = { tone: Tone } & (
       detail: string
       at: string | null
       revision: number
+      canDecide: boolean
     }
 )
 
@@ -124,6 +126,8 @@ export function attentionTarget(item: AttentionItem): string {
       return `/access/${item.id}`
     case "worker":
       return "/workers"
+    case "approvers":
+      return "/users"
   }
 }
 

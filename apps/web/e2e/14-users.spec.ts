@@ -17,7 +17,7 @@ let userContext: BrowserContext
 let user: Page
 const forbidden: string[] = []
 
-const adminOnly = ["/access", "/workers", "/settings", "/users", "/audit"]
+const adminOnly = ["/workers", "/settings", "/users", "/audit"]
 const everyone = [
   ["Overview", "/"],
   ["Problems", "/problems"],
@@ -26,6 +26,7 @@ const everyone = [
   ["Backups", "/backups"],
   ["Connected Agents", "/agents"],
 ] as const
+const operators = [...everyone, ["Agent Access", "/access"]] as const
 
 test.beforeAll(async ({ browser }) => {
   adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -132,7 +133,7 @@ test("at the first sign-in the user sets up two-factor, and sees no admin pages"
   await user.getByLabel("Two-factor code").fill(await freshTotp(secret))
   await expect(user.getByRole("heading", { name: "Overview" })).toBeVisible()
 
-  for (const [, to] of everyone) await expect(navLink(user, to)).toBeVisible()
+  for (const [, to] of operators) await expect(navLink(user, to)).toBeVisible()
   for (const to of adminOnly) await expect(navLink(user, to)).toHaveCount(0)
   await expect(user.locator('[data-slot="workers-status"]')).toHaveCount(0)
   await expect(user.getByRole("heading", { name: "Recent Activity" })).toHaveCount(0)
@@ -142,7 +143,7 @@ test("at the first sign-in the user sets up two-factor, and sees no admin pages"
 })
 
 test("an operator moves through every page without a refused request", async () => {
-  for (const [label, to] of everyone) {
+  for (const [label, to] of operators) {
     await navLink(user, to).click()
     await expect(user.getByRole("heading", { name: label, exact: true }).first()).toBeVisible()
   }
@@ -167,7 +168,7 @@ test("an operator moves through every page without a refused request", async () 
     await expect(user.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0)
   }
 
-  for (const path of ["/users", "/settings/general", "/workers", "/audit", "/access", "/instances/new"]) {
+  for (const path of ["/users", "/settings/general", "/workers", "/audit", "/instances/new"]) {
     await user.goto(path)
     await expect(user).toHaveURL(/\/$/)
     await expect(user.getByRole("heading", { name: "Overview" })).toBeVisible()
@@ -176,6 +177,34 @@ test("an operator moves through every page without a refused request", async () 
   await user.getByText("Forgot your password?").click()
   await expect(user.getByText(`dist/cli.js reset-password ${name.toLowerCase()}`)).toBeVisible()
   await user.waitForTimeout(1_500)
+  expect(forbidden).toEqual([])
+})
+
+test("an operator's agent asks for access, and the operator approves it on Agent Access", async () => {
+  const made = await user.request.post("/api/admin/tokens", {
+    data: { name: `${name}-agent`, kind: "rest", canRequestAccess: true },
+  })
+  expect(made.ok()).toBe(true)
+  const { token } = (await made.json()) as { token: string }
+  const asked = await fetch(`${process.env.E2E_BASE_URL ?? "http://localhost:8080"}/api/v1/access-requests`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      reason: "Check the nightly sync",
+      minutes: 15,
+      instances: [{ instance: "e2e-n8n", scopes: ["workflow:read"] }],
+    }),
+  })
+  expect(asked.status, await asked.clone().text()).toBe(201)
+  const { data } = (await asked.json()) as { data: { id: string } }
+  await user.goto(`/access/${data.id}`)
+  await user.getByRole("button", { name: "Approve" }).click()
+  await expect(user.getByText("Access approved")).toBeVisible()
+  const decided = (await (await user.request.get(`/api/access/${data.id}`)).json()) as {
+    status: string
+    decidedBy: string
+  }
+  expect(decided).toMatchObject({ status: "approved", decidedBy: name })
   expect(forbidden).toEqual([])
 })
 
@@ -197,6 +226,9 @@ test("a role change signs the user out, and a viewer cannot refresh", async () =
   await expect(user.getByRole("button", { name: "Refresh now" })).toHaveCount(0)
   await user.goto("/problems")
   await expect(user.getByRole("button", { name: "Mark resolved" })).toHaveCount(0)
+  await expect(navLink(user, "/access")).toHaveCount(0)
+  await user.goto("/access")
+  await expect(user).toHaveURL(/\/$/)
   await user.waitForTimeout(1_000)
   expect(forbidden).toEqual([])
 })

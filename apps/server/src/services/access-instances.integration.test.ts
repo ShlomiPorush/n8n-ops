@@ -10,7 +10,16 @@ import postgres from "postgres"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
-import { accessCalls, accessRequestInstances, accessRequests, apiTokens, auditLog, instances } from "../db/schema.ts"
+import {
+  accessCalls,
+  accessRequestInstances,
+  accessRequests,
+  apiTokens,
+  auditLog,
+  instances,
+  user,
+  userTelegram,
+} from "../db/schema.ts"
 import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
@@ -25,6 +34,7 @@ import {
   getAccess,
   grantForKey,
   instancesOf,
+  NOT_YOURS,
   releaseAccess,
   requestAccess,
   revokeAccess,
@@ -61,7 +71,7 @@ paths:
       x-required-scope: workflow:update
 `
 const SCOPES = ["workflow:list", "workflow:read", "workflow:update"]
-const who = { by: "shlomi", via: "web" as const }
+const who = { by: "shlomi", via: "web" as const, acting: null }
 
 async function freshDatabase(migrations = folder) {
   const name = `n8n_ops_access_instances_${randomBytes(4).toString("hex")}`
@@ -172,14 +182,19 @@ describe("a request for several instances", () => {
   it("is stored with each instance in order, collected with one key, and the key opens only those instances", async () => {
     const token = await agent()
     const [a, b, c] = [await openInstance(), await openInstance(), await openInstance()]
-    const made = await requestAccess(ctx, token, {
-      reason: "Compare the ERP sync on these instances",
-      minutes: 30,
-      instances: [
-        { instance: a.name, scopes: ["workflow:read"], workflowIds: ["w1", "w1"] },
-        { instance: b.id, scopes: ["workflow:read", "workflow:update"] },
-      ],
-    })
+    const made = await requestAccess(
+      ctx,
+      token,
+      {
+        reason: "Compare the ERP sync on these instances",
+        minutes: 30,
+        instances: [
+          { instance: a.name, scopes: ["workflow:read"], workflowIds: ["w1", "w1"] },
+          { instance: b.id, scopes: ["workflow:read", "workflow:update"] },
+        ],
+      },
+      null,
+    )
     expect(made).toMatchObject({ status: "pending", instances: [a.name, b.name] })
     const { row, list } = await stored(made.id)
     expect(row).toMatchObject({ requestedMinutes: 30, minutes: 30, revision: 0 })
@@ -232,13 +247,18 @@ describe("a request for several instances", () => {
     const a = await openInstance()
     const b = await openInstance()
     await ctx.db.update(instances).set({ name: a.id }).where(eq(instances.id, b.id))
-    const { id } = await requestAccess(ctx, token, {
-      ...ask([]),
-      instances: [
-        { instance: a.name, scopes: ["workflow:read"] },
-        { instance: a.id, scopes: ["workflow:read", "workflow:update"] },
-      ],
-    })
+    const { id } = await requestAccess(
+      ctx,
+      token,
+      {
+        ...ask([]),
+        instances: [
+          { instance: a.name, scopes: ["workflow:read"] },
+          { instance: a.id, scopes: ["workflow:read", "workflow:update"] },
+        ],
+      },
+      null,
+    )
     expect((await stored(id)).list.map((i) => i.instanceId)).toEqual([a.id, b.id])
     await approveAccess(ctx, id, who, { revision: 0 })
     const got = await collectAccess(ctx, token, id, "https://ops.example.com")
@@ -248,7 +268,7 @@ describe("a request for several instances", () => {
     expect((await grantForKey(ctx, got.key, a.id))?.instance?.id).toBe(b.id)
     expect((await grantForKey(ctx, got.key, a.name))?.instance?.id).toBe(a.id)
     expect((await grantForKey(ctx, got.key, b.id.toUpperCase()))?.instance?.id).toBe(b.id)
-    const upper = await requestAccess(ctx, await agent(), ask([b.id.toUpperCase()]))
+    const upper = await requestAccess(ctx, await agent(), ask([b.id.toUpperCase()]), null)
     expect((await stored(upper.id)).list.map((i) => i.instanceId)).toEqual([b.id])
   })
 
@@ -262,21 +282,28 @@ describe("a request for several instances", () => {
       .where(eq(instances.id, closed.id))
     const narrow = await openInstance(["workflow:read"])
     const before = (await ctx.db.select().from(accessRequests).where(eq(accessRequests.tokenId, token))).length
-    await expect(requestAccess(ctx, token, ask([a.name, a.id]))).rejects.toMatchObject({ code: "duplicate_instance" })
-    await expect(requestAccess(ctx, token, ask([a.name, closed.name]))).rejects.toMatchObject({
+    await expect(requestAccess(ctx, token, ask([a.name, a.id]), null)).rejects.toMatchObject({
+      code: "duplicate_instance",
+    })
+    await expect(requestAccess(ctx, token, ask([a.name, closed.name]), null)).rejects.toMatchObject({
       code: "instance_closed",
     })
-    await expect(requestAccess(ctx, token, ask([a.name, "no-such-n8n"]))).rejects.toMatchObject({
+    await expect(requestAccess(ctx, token, ask([a.name, "no-such-n8n"]), null)).rejects.toMatchObject({
       code: "unknown_instance",
     })
     await expect(
-      requestAccess(ctx, token, {
-        ...ask([]),
-        instances: [
-          { instance: a.name, scopes: ["workflow:update"] },
-          { instance: narrow.name, scopes: ["workflow:update"] },
-        ],
-      }),
+      requestAccess(
+        ctx,
+        token,
+        {
+          ...ask([]),
+          instances: [
+            { instance: a.name, scopes: ["workflow:update"] },
+            { instance: narrow.name, scopes: ["workflow:update"] },
+          ],
+        },
+        null,
+      ),
     ).rejects.toThrow(`Not grantable on ${narrow.name}: workflow:update.`)
     expect((await ctx.db.select().from(accessRequests).where(eq(accessRequests.tokenId, token))).length).toBe(before)
   })
@@ -299,7 +326,7 @@ describe("a request for several instances", () => {
       await gate
     })
     await holding
-    const asking = requestAccess(ctx, token, ask([a.name]))
+    const asking = requestAccess(ctx, token, ask([a.name]), null)
     await new Promise((resolve) => setTimeout(resolve, 300))
     release()
     await revoking
@@ -325,7 +352,7 @@ describe("a request for several instances", () => {
     })
     await holding
     const started = Date.now()
-    await expect(requestAccess(ctx, token, ask([a.name]))).rejects.toMatchObject({ code: "busy" })
+    await expect(requestAccess(ctx, token, ask([a.name]), null)).rejects.toMatchObject({ code: "busy" })
     expect(Date.now() - started).toBeLessThan(11_000)
     release()
     await holder
@@ -383,7 +410,7 @@ describe("approving with changes", () => {
   it("narrows and widens within each instance's policy, and the agent learns what was granted", async () => {
     const token = await agent()
     const [a, b, added] = [await openInstance(), await openInstance(), await openInstance(["workflow:read"])]
-    const { id } = await requestAccess(ctx, token, ask([a.name, b.name], { minutes: 60 }))
+    const { id } = await requestAccess(ctx, token, ask([a.name, b.name], { minutes: 60 }), null)
     await approveAccess(ctx, id, who, {
       revision: 0,
       edit: {
@@ -432,7 +459,7 @@ describe("approving with changes", () => {
   it("keeps the fields earlier skills read on an instance the agent asked for, when the approver added another", async () => {
     const token = await agent()
     const [a, added] = [await openInstance(), await openInstance()]
-    const { id } = await requestAccess(ctx, token, ask([a.name]))
+    const { id } = await requestAccess(ctx, token, ask([a.name]), null)
     await approveAccess(ctx, id, who, {
       revision: 0,
       edit: {
@@ -451,7 +478,7 @@ describe("approving with changes", () => {
   it("refuses an instance limited to no workflows, and an approval that leaves nothing", async () => {
     const token = await agent()
     const a = await openInstance()
-    const { id } = await requestAccess(ctx, token, ask([a.name]))
+    const { id } = await requestAccess(ctx, token, ask([a.name]), null)
     const one = (over: object) => ({
       revision: 0,
       edit: {
@@ -478,7 +505,7 @@ describe("approving with changes", () => {
   it("leaves out an instance closed or deleted since, and approves the rest", async () => {
     const token = await agent()
     const [a, closed, gone] = [await openInstance(), await openInstance(), await openInstance()]
-    const { id } = await requestAccess(ctx, token, ask([a.name, closed.name, gone.name]))
+    const { id } = await requestAccess(ctx, token, ask([a.name, closed.name, gone.name]), null)
     await ctx.db.update(instances).set({ chosenCapabilities: [] }).where(eq(instances.id, closed.id))
     await deleteInstance(ctx, gone.id)
     const kept = (await stored(id)).list
@@ -495,7 +522,7 @@ describe("approving with changes", () => {
       [closed.name, "closed"],
       [gone.name, "deleted"],
     ])
-    const detail = await getAccess(ctx, id)
+    const detail = await getAccess(ctx, id, { userId: "", act: null })
     expect(detail?.instances.map((i) => [i.name, i.deleted])).toEqual([
       [a.name, false],
       [closed.name, false],
@@ -503,7 +530,7 @@ describe("approving with changes", () => {
     ])
     expect(detail?.changed).toBe(true)
 
-    const other = await requestAccess(ctx, await agent(), ask([a.name]))
+    const other = await requestAccess(ctx, await agent(), ask([a.name]), null)
     await ctx.db
       .update(instances)
       .set({ agentAccess: { enabled: false, scopes: [] } })
@@ -517,7 +544,7 @@ describe("approving with changes", () => {
   it("approves a change made on a page loaded before an instance was deleted, leaving the deleted ones out", async () => {
     const token = await agent()
     const [a, gone, addedGone] = [await openInstance(), await openInstance(), await openInstance()]
-    const { id } = await requestAccess(ctx, token, ask([a.name, gone.name]))
+    const { id } = await requestAccess(ctx, token, ask([a.name, gone.name]), null)
     await deleteInstance(ctx, gone.id)
     await deleteInstance(ctx, addedGone.id)
     const all = (instanceId: string) => ({
@@ -542,10 +569,15 @@ describe("approving with changes", () => {
   it("keeps the names of the workflows asked for when the approver grants others", async () => {
     const token = await agent()
     const a = await openInstance()
-    const { id } = await requestAccess(ctx, token, {
-      ...ask([]),
-      instances: [{ instance: a.name, scopes: ["workflow:read"], workflowIds: ["w-asked"] }],
-    })
+    const { id } = await requestAccess(
+      ctx,
+      token,
+      {
+        ...ask([]),
+        instances: [{ instance: a.name, scopes: ["workflow:read"], workflowIds: ["w-asked"] }],
+      },
+      null,
+    )
     await ctx.db
       .update(accessRequestInstances)
       .set({ workflowNames: { "w-asked": "Asked for" } })
@@ -573,10 +605,10 @@ describe("approving with changes", () => {
   it("never leaves a working key when a revoke and an approval meet", async () => {
     for (let round = 0; round < 5; round++) {
       const a = await openInstance()
-      const { id } = await requestAccess(ctx, await agent(), ask([a.name]))
+      const { id } = await requestAccess(ctx, await agent(), ask([a.name]), null)
       await Promise.allSettled([
         approveAccess(ctx, id, who, { revision: 0 }),
-        revokeAccess(ctx, id, { by: "shlomi", via: "web" }),
+        revokeAccess(ctx, id, { by: "shlomi", via: "web", acting: null }),
       ])
       const { row } = await stored(id)
       expect(row.status).toBe("revoked")
@@ -589,29 +621,31 @@ describe("the draft", () => {
   it("moves on with each change, and an approval or change from an older view changes nothing", async () => {
     const token = await agent()
     const [a, b] = [await openInstance(), await openInstance()]
-    const { id } = await requestAccess(ctx, token, ask([a.name, b.name]))
-    await editDraft(ctx, id, 0, { position: 1, included: false })
-    await editDraft(ctx, id, 1, { minutes: 15 })
-    await expect(editDraft(ctx, id, 0, { position: 1, included: false })).rejects.toMatchObject({
+    const { id } = await requestAccess(ctx, token, ask([a.name, b.name]), null)
+    await editDraft(ctx, id, 0, { position: 1, included: false }, who)
+    await editDraft(ctx, id, 1, { minutes: 15 }, who)
+    await expect(editDraft(ctx, id, 0, { position: 1, included: false }, who)).rejects.toMatchObject({
       code: "request_changed",
     })
-    await expect(editDraft(ctx, id, 2, { minutes: 100_000 })).rejects.toMatchObject({ code: "too_long" })
-    await expect(editDraft(ctx, id, 2, { position: 9, included: true })).rejects.toMatchObject({ code: "not_found" })
+    await expect(editDraft(ctx, id, 2, { minutes: 100_000 }, who)).rejects.toMatchObject({ code: "too_long" })
+    await expect(editDraft(ctx, id, 2, { position: 9, included: true }, who)).rejects.toMatchObject({
+      code: "not_found",
+    })
     expect((await stored(id)).row.revision).toBe(2)
     await expect(approveAccess(ctx, id, who, { revision: 0 })).rejects.toMatchObject({ code: "request_changed" })
     await approveAccess(ctx, id, who, { revision: 2 })
     const { row, list } = await stored(id)
     expect(row).toMatchObject({ status: "approved", minutes: 15 })
     expect(list.map((i) => i.included)).toEqual([true, false])
-    await expect(editDraft(ctx, id, 2, { minutes: 30 })).rejects.toMatchObject({ code: "request_changed" })
+    await expect(editDraft(ctx, id, 2, { minutes: 30 }, who)).rejects.toMatchObject({ code: "request_changed" })
   })
 
   it("is approved once when two approvers press at the same time", async () => {
     const a = await openInstance()
-    const { id } = await requestAccess(ctx, await agent(), ask([a.name]))
+    const { id } = await requestAccess(ctx, await agent(), ask([a.name]), null)
     const results = await Promise.allSettled([
       approveAccess(ctx, id, who, { revision: 0 }),
-      approveAccess(ctx, id, { by: "telegram:@other", via: "telegram" }, { revision: 0 }),
+      approveAccess(ctx, id, { by: "telegram:@other", via: "telegram", acting: null }, { revision: 0 }),
     ])
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1)
     expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { code: "already_decided" } })
@@ -619,10 +653,15 @@ describe("the draft", () => {
 
   it("waits for a policy being saved, then grants only what the saved policy allows", async () => {
     const a = await openInstance()
-    const { id } = await requestAccess(ctx, await agent(), {
-      ...ask([]),
-      instances: [{ instance: a.name, scopes: ["workflow:read", "workflow:update"] }],
-    })
+    const { id } = await requestAccess(
+      ctx,
+      await agent(),
+      {
+        ...ask([]),
+        instances: [{ instance: a.name, scopes: ["workflow:read", "workflow:update"] }],
+      },
+      null,
+    )
     let release = () => {}
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -665,23 +704,52 @@ describe("Approve in Telegram", () => {
       },
     },
   } as unknown as Parameters<typeof handleAccessCallback>[1]
-  const pressed = async (data: string) => {
+  const pressed = async (data: string, from = 2002) => {
     answers.length = 0
-    expect(await handleAccessCallback(ctx, tg, { id: "cb", data, from: { id: 2002 } })).toBe(true)
+    expect(await handleAccessCallback(ctx, tg, { id: "cb", data, from: { id: from } })).toBe(true)
     return answers.at(-1)
   }
+
+  beforeAll(async () => {
+    await ctx.db.insert(userTelegram).values({ userId: await tokenOwner(ctx.db), telegramUserId: 2002 })
+  })
+
+  it("decides nothing for a Telegram account no user linked", async () => {
+    const a = await openInstance()
+    const { id } = await requestAccess(ctx, await agent(), ask([a.name]), null)
+    expect(await pressed(`xa:${id}:0:g`, 2003)).toBe(
+      "Link your Telegram on your n8n-ops Account page to use these buttons.",
+    )
+    expect(await status(id)).toBe("pending")
+  })
+
+  it("decides and changes nothing for a linked operator whose instances do not include the request", async () => {
+    await ctx.db
+      .insert(user)
+      .values({ id: "telegram-op", name: "op", email: "op@example.com", role: "operator", twoFactorEnabled: true })
+    await ctx.db.insert(userTelegram).values({ userId: "telegram-op", telegramUserId: 2004 })
+    const a = await openInstance()
+    const { id } = await requestAccess(ctx, await agent(), ask([a.name]), null)
+    for (const press of [`xe:${id}`, `xa:${id}:0:g`, `xd:${id}`]) expect(await pressed(press, 2004)).toBe(NOT_YOURS)
+    expect(await status(id)).toBe("pending")
+    const refusals = await ctx.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "Access decision refused"), eq(auditLog.target, id)))
+    expect(refusals).toHaveLength(3)
+  })
   const status = async (id: string) => (await stored(id)).row.status
 
   it("approves a request its message names in full", async () => {
     const a = await openInstance()
-    const { id } = await requestAccess(ctx, await agent(), ask([a.name]))
+    const { id } = await requestAccess(ctx, await agent(), ask([a.name]), null)
     expect(await pressed(`xa:${id}:0:g`)).toBe("Access approved")
     expect(await status(id)).toBe("approved")
   })
 
   it("approves nothing from a message drawn before today's", async () => {
     const a = await openInstance()
-    const { id } = await requestAccess(ctx, await agent(), ask([a.name]))
+    const { id } = await requestAccess(ctx, await agent(), ask([a.name]), null)
     for (const old of [`xa:${id}`, `xa:${id}:0`, `xa:${id}:0:f`]) {
       expect(await pressed(old)).toBe("This message was out of date. Look at it again, then decide.")
       expect(await status(id)).toBe("pending")
@@ -691,10 +759,15 @@ describe("Approve in Telegram", () => {
   it("approves nothing when the request is too long for its message to name everything", async () => {
     const a = await openInstance()
     const workflowIds = Array.from({ length: 50 }, (_, n) => `${n}`.padEnd(120, "w"))
-    const { id } = await requestAccess(ctx, await agent(), {
-      ...ask([]),
-      instances: [{ instance: a.name, scopes: ["workflow:read"], workflowIds }],
-    })
+    const { id } = await requestAccess(
+      ctx,
+      await agent(),
+      {
+        ...ask([]),
+        instances: [{ instance: a.name, scopes: ["workflow:read"], workflowIds }],
+      },
+      null,
+    )
     expect(await pressed(`xa:${id}:0:g`)).toBe(
       "Too long to approve in Telegram. Open the request in n8n-ops to approve it.",
     )
@@ -705,8 +778,8 @@ describe("Approve in Telegram", () => {
 
   it("approves nothing from a view older than the draft", async () => {
     const [a, b] = [await openInstance(), await openInstance()]
-    const { id } = await requestAccess(ctx, await agent(), ask([a.name, b.name]))
-    await editDraft(ctx, id, 0, { minutes: 15 })
+    const { id } = await requestAccess(ctx, await agent(), ask([a.name, b.name]), null)
+    await editDraft(ctx, id, 0, { minutes: 15 }, who)
     for (const old of [`xa:${id}:0:g`, `xa:${id}:0:f`, `xa:${id}:0`])
       expect(await pressed(old)).toBe("The request was changed since you looked at it. Look at it again, then decide.")
     expect(await status(id)).toBe("pending")
@@ -787,6 +860,7 @@ describe("the upgrade to requests for several instances", () => {
     expect(calls.every((c) => c.instanceId === instance.id)).toBe(true)
 
     const upgraded = { ...ctx, db: old.db, audit: createAudit(old.db), settings: createSettings(old.db) } as Ctx
+    await old.db.execute(sql`UPDATE auth_user SET two_factor_enabled = true WHERE id = 'owner'`)
     await approveAccess(upgraded, ids[0] as string, who, { revision: 0 })
     expect(
       (
@@ -805,32 +879,32 @@ describe("the limit on requests waiting for a decision", () => {
     const a = await openInstance()
     const released: string[] = []
     for (let i = 0; i < 3; i++) {
-      const { id } = await requestAccess(ctx, token, ask([a.name]))
+      const { id } = await requestAccess(ctx, token, ask([a.name]), null)
       await releaseAccess(ctx, token, id)
       released.push(id)
     }
-    await expect(requestAccess(ctx, token, ask([a.name]))).rejects.toMatchObject({ code: "too_many_pending" })
+    await expect(requestAccess(ctx, token, ask([a.name]), null)).rejects.toMatchObject({ code: "too_many_pending" })
 
     await ctx.db
       .update(accessRequests)
       .set({ decideBy: new Date(Date.now() - 1_000) })
       .where(inArray(accessRequests.id, released))
-    const next = await requestAccess(ctx, token, ask([a.name]))
+    const next = await requestAccess(ctx, token, ask([a.name]), null)
     expect(next.status).toBe("pending")
   })
 
   it("frees the place of a request a person decided or ended", async () => {
     const token = await agent()
     const a = await openInstance()
-    const approved = await requestAccess(ctx, token, ask([a.name]))
+    const approved = await requestAccess(ctx, token, ask([a.name]), null)
     await approveAccess(ctx, approved.id, who, { revision: 0 })
     await releaseAccess(ctx, token, approved.id)
-    const denied = await requestAccess(ctx, token, ask([a.name]))
+    const denied = await requestAccess(ctx, token, ask([a.name]), null)
     await denyAccess(ctx, denied.id, who)
-    const revoked = await requestAccess(ctx, token, ask([a.name]))
+    const revoked = await requestAccess(ctx, token, ask([a.name]), null)
     await revokeAccess(ctx, revoked.id, who)
 
-    for (let i = 0; i < 3; i++) await requestAccess(ctx, token, ask([a.name]))
-    await expect(requestAccess(ctx, token, ask([a.name]))).rejects.toMatchObject({ code: "too_many_pending" })
+    for (let i = 0; i < 3; i++) await requestAccess(ctx, token, ask([a.name]), null)
+    await expect(requestAccess(ctx, token, ask([a.name]), null)).rejects.toMatchObject({ code: "too_many_pending" })
   })
 })

@@ -10,12 +10,14 @@ describe("what each role may do", () => {
     expect(rightsOf(undefined)).toEqual({ admin: false, act: false })
   })
 
-  it("shows Agent Access and the System pages only to admins, and Connected Agents to everyone", () => {
-    const paths = (admin: boolean) => groupsFor(admin).flatMap((g) => g.items.map((i) => i.to))
-    expect(paths(true)).toEqual(
+  it("shows the System pages only to admins, Agent Access to those who act, and Connected Agents to everyone", () => {
+    const paths = (role: "admin" | "operator" | "viewer") =>
+      groupsFor(rightsOf(role)).flatMap((g) => g.items.map((i) => i.to))
+    expect(paths("admin")).toEqual(
       expect.arrayContaining(["/agents", "/access", "/workers", "/settings", "/users", "/audit"]),
     )
-    expect(paths(false)).toEqual(["/", "/problems", "/instances", "/workflows", "/backups", "/agents"])
-    expect(pageGroupsFor(false).flatMap((g) => g.items.map((i) => i.to))).toContain("/account")
+    expect(paths("operator")).toEqual(["/", "/problems", "/instances", "/workflows", "/backups", "/agents", "/access"])
+    expect(paths("viewer")).toEqual(["/", "/problems", "/instances", "/workflows", "/backups", "/agents"])
+    expect(pageGroupsFor(rightsOf("viewer")).flatMap((g) => g.items.map((i) => i.to))).toContain("/account")
   })
 })

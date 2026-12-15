@@ -56,6 +56,8 @@ export class N8nError extends Error {
   }
 }
 
+const ROUTE_UNKNOWN_TO_N8N = '{"message":"not found"}'
+
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 export const MAX_WORKFLOW_PAGES = 400
@@ -112,7 +114,7 @@ export class N8nClient {
       const res = await this.api<{ data?: { scopes?: string[] } }>("GET", "/discover")
       return res.data?.scopes ?? []
     } catch (error) {
-      if (error instanceof N8nError && error.status === 404) return null
+      if (error instanceof N8nError && error.status === 404 && error.body === ROUTE_UNKNOWN_TO_N8N) return null
       throw error
     }
   }

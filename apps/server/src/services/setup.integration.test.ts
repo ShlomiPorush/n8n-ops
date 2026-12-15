@@ -66,6 +66,7 @@ const allScopes = ["execution:list", "execution:read", "workflow:list", "workflo
 const n8n = {
   version: "2.20.0" as string | null,
   discover: true,
+  starting: false,
   scopes: allScopes,
   healthy: true,
   failFrom: 0,
@@ -121,7 +122,11 @@ beforeAll(async () => {
       n8n.calls += 1
       if (n8n.hold) await n8n.hold
       if (n8n.failFrom && n8n.calls >= n8n.failFrom) return send(500, { message: "unavailable" })
-      if (!n8n.discover) return send(404)
+      if (n8n.starting) {
+        res.writeHead(404, { "content-type": "text/html" })
+        return res.end("<!DOCTYPE html><pre>Cannot GET /api/v1/discover</pre>")
+      }
+      if (!n8n.discover) return send(404, { message: "not found" })
       if (req.headers["x-n8n-api-key"] !== KEY) return send(401, { message: "unauthorized" })
       return send(200, { data: { scopes: n8n.scopes } })
     }
@@ -160,6 +165,7 @@ const reset = () =>
   Object.assign(n8n, {
     version: "2.20.0",
     discover: true,
+    starting: false,
     scopes: allScopes,
     healthy: true,
     failFrom: 0,
@@ -910,6 +916,20 @@ describe("the n8n version", () => {
     const fresh = await refreshInstanceMeta(ctx, row)
     expect(fresh?.version).toBe("2.20.0")
     expect(unsupportedVersion(await read(row.id))).toBe(false)
+  })
+
+  it("stays supported, with the key's scopes, when a check meets n8n while it starts", async () => {
+    reset()
+    const row = await instance({
+      apiKeyEnc: ctx.secrets.encrypt(KEY),
+      scopes: allScopes,
+      scopesCheckedAt: new Date(),
+    })
+    n8n.starting = true
+    await expect(refreshInstanceMeta(ctx, row)).rejects.toMatchObject({ status: 404 })
+    const after = await read(row.id)
+    expect(after.scopes).toEqual(allScopes)
+    expect(unsupportedVersion(after)).toBe(false)
   })
 })
 

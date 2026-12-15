@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **An instance stays monitored after n8n restarts.** A check of the API key that met n8n while it was still starting took it for an unsupported n8n version: the instance showed "read only", and its failures and workflows were not read until the next key check, up to 6 hours later by default. n8n-ops now keeps what it knows about the key until n8n answers.
+
 ## [0.22.1] - 2026-12-14
 
 ### Fixed

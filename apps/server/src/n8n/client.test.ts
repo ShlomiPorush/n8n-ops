@@ -27,6 +27,16 @@ describe("N8nClient", () => {
     expect(await new N8nClient("http://n", apiKey, fetch).discoverScopes()).toBeNull()
   })
 
+  it.each([
+    ["n8n before its API is up", "<!DOCTYPE html><pre>Cannot GET /api/v1/discover</pre>"],
+    ["a proxy without a route to n8n", "404 page not found"],
+    ["a proxy that answers in JSON", '{"message":"no Route matched with those values"}'],
+    ["an empty answer", ""],
+  ])("does not take a 404 from %s for an n8n without /discover", async (_from, body) => {
+    const fetch = vi.fn(async () => new Response(body, { status: 404 }))
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toMatchObject({ status: 404 })
+  })
+
   it("throws N8nError with the status on other failures", async () => {
     const fetch = vi.fn(async () => json({ message: "unauthorized" }, 401))
     await expect(new N8nClient("http://n", apiKey, fetch).listWorkflows()).rejects.toBeInstanceOf(N8nError)

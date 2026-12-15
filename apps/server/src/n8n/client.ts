@@ -56,6 +56,18 @@ export class N8nError extends Error {
   }
 }
 
+const isJson = (text = "") => {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const unknownToPublicApi = (error: unknown) =>
+  error instanceof N8nError && error.status === 404 && isJson(error.body)
+
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 export const MAX_WORKFLOW_PAGES = 400
@@ -112,7 +124,7 @@ export class N8nClient {
       const res = await this.api<{ data?: { scopes?: string[] } }>("GET", "/discover")
       return res.data?.scopes ?? []
     } catch (error) {
-      if (error instanceof N8nError && error.status === 404) return null
+      if (unknownToPublicApi(error)) return null
       throw error
     }
   }

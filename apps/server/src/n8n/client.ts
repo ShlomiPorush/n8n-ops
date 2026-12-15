@@ -56,17 +56,7 @@ export class N8nError extends Error {
   }
 }
 
-const isJson = (text = "") => {
-  try {
-    JSON.parse(text)
-    return true
-  } catch {
-    return false
-  }
-}
-
-const unknownToPublicApi = (error: unknown) =>
-  error instanceof N8nError && error.status === 404 && isJson(error.body)
+const ROUTE_UNKNOWN_TO_N8N = '{"message":"not found"}'
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -124,7 +114,7 @@ export class N8nClient {
       const res = await this.api<{ data?: { scopes?: string[] } }>("GET", "/discover")
       return res.data?.scopes ?? []
     } catch (error) {
-      if (unknownToPublicApi(error)) return null
+      if (error instanceof N8nError && error.status === 404 && error.body === ROUTE_UNKNOWN_TO_N8N) return null
       throw error
     }
   }

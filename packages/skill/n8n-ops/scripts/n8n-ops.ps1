@@ -437,10 +437,11 @@ function Write-Private($ctx, [string]$file, [string]$text) {
 function Write-Record($ctx, $rec) { Write-Private $ctx $ctx.file (Format-Record $rec) }
 
 function Move-Over([string]$from, [string]$to) {
+  Add-Type -AssemblyName Microsoft.VisualBasic
   $until = [DateTime]::UtcNow.AddSeconds(5)
   while ($true) {
     try {
-      if ([IO.File]::Exists($to)) { [IO.File]::Replace($from, $to, [NullString]::Value) } else { [IO.File]::Move($from, $to) }
+      [Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile($from, $to, $true)
       return
     } catch {
       if ([DateTime]::UtcNow -gt $until) {

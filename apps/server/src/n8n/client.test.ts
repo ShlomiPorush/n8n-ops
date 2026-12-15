@@ -37,6 +37,13 @@ describe("N8nClient", () => {
     await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toMatchObject({ status: 404 })
   })
 
+  it("says that n8n may still be starting when it answers with a page instead of JSON", async () => {
+    const fetch = vi.fn(async () => new Response("n8n is starting up. Please wait"))
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toThrow(
+      "n8n did not answer GET /discover with JSON; it may still be starting",
+    )
+  })
+
   it("throws N8nError with the status on other failures", async () => {
     const fetch = vi.fn(async () => json({ message: "unauthorized" }, 401))
     await expect(new N8nClient("http://n", apiKey, fetch).listWorkflows()).rejects.toBeInstanceOf(N8nError)

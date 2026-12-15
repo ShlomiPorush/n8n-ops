@@ -40,6 +40,7 @@ import {
   effectiveScopes,
   type Instance,
   isActive,
+  keyFailure,
   latestN8nVersion,
   mainTarget,
   metricsUrlOf,
@@ -399,7 +400,12 @@ export function instanceRoutes(ctx: Ctx) {
     if (!row) return c.json({ error: "not_found" }, 404)
     if (!isActive(row))
       return c.json({ error: "setup_incomplete", message: `Finish the setup of ${row.name} first.` }, 409)
-    const fresh = (await refreshInstanceMeta(ctx, row)) ?? row
+    const key = await refreshInstanceMeta(ctx, row).catch((e: Error) => ({ error: keyFailure(row.baseUrl, e) }))
+    if (key && "error" in key) {
+      if (can(row, "health") && row.collection === "direct") await checkDirect(ctx, row.id)
+      return c.json({ ok: true, key, poll: null, map: null, skipped: [] })
+    }
+    const fresh = key ?? row
     const skipped: string[] = []
     if (!can(fresh, "health")) skipped.push("Health is not chosen, so it was not checked.")
     else if (fresh.collection === "direct") await checkDirect(ctx, fresh.id)
@@ -415,7 +421,7 @@ export function instanceRoutes(ctx: Ctx) {
       can(fresh, "map") && !unsupportedVersion(fresh)
         ? await syncWorkflows(ctx, fresh).catch((e: Error) => ({ error: e.message }))
         : null
-    return c.json({ ok: true, poll, map, skipped })
+    return c.json({ ok: true, key: null, poll, map, skipped })
   })
 
   const load = async (id: string) => {

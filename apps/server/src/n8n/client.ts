@@ -106,7 +106,11 @@ export class N8nClient {
     }
     const text = await res.text()
     if (!res.ok) throw new N8nError(`n8n answered ${res.status} for ${method} ${path}`, res.status, text.slice(0, 500))
-    return (text ? JSON.parse(text) : null) as T
+    try {
+      return (text ? JSON.parse(text) : null) as T
+    } catch {
+      throw new N8nError(`n8n did not answer ${method} ${path} with JSON; it may still be starting`, res.status)
+    }
   }
 
   async discoverScopes(): Promise<string[] | null> {

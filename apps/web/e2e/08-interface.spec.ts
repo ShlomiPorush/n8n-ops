@@ -888,6 +888,25 @@ test("a failed Check now says what failed and why, and its toast waits while the
   await expect(toast).toHaveCount(0, { timeout: 8_000 })
 })
 
+test("Check now says why when n8n does not answer the key check", async () => {
+  await page.goto("/instances")
+  await page
+    .getByRole("row")
+    .filter({ has: page.getByText("e2e-n8n-b", { exact: true }) })
+    .click()
+  const refresh = (url: URL) => /^\/api\/instances\/[^/]+\/refresh$/.test(url.pathname)
+  const error = "Cannot reach n8n at http://n8n-b:5678: fetch failed"
+  await page.route(refresh, (route) =>
+    route.fulfill({ json: { ok: true, key: { error }, poll: null, map: null, skipped: [] } }),
+  )
+  try {
+    await page.getByRole("button", { name: "Check now" }).click()
+    await expect(page.locator("[data-toast]")).toHaveText(`Could not read e2e-n8n-b: ${error}.`)
+  } finally {
+    await page.unroute(refresh)
+  }
+})
+
 test("backups that are not set up link to what is missing: a destination that is on, the backup key, or both", async () => {
   type Status = { destinations: { enabled: boolean }[]; backupKey: boolean }
   const missing = async (change: (s: Status) => Partial<Status>) => {

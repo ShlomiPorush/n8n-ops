@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - **An instance stays monitored after n8n restarts.** A check of the API key that met n8n while it was still starting took it for an unsupported n8n version: the instance showed "read only", and its failures and workflows were not read until the next key check, up to 6 hours later by default. n8n-ops now keeps what it knows about the key until n8n answers.
-- **On Windows, the agent skill no longer says "not connected" by mistake.** When the skill's PowerShell command ran several times at once, one run could look for the connection just while another replaced its file, and answer that the agent was not connected. This affected computers without Node.js.
+- **On Windows, the agent skill no longer says "not connected" by mistake.** When the skill's PowerShell command ran several times at once, one run could look for the connection just while another replaced its file, and answer that the agent was not connected.
 
 ## [0.22.1] - 2026-12-14
 

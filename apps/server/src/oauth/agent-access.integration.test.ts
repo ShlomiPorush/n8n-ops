@@ -25,7 +25,7 @@ import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings, writeSection } from "../lib/settings.ts"
-import { HEADERS, restRoutes } from "../routes/agent.ts"
+import { HEADERS, mcpRoutes, restRoutes } from "../routes/agent.ts"
 import { OPEN, REVISION } from "../routes/agent-policy.ts"
 import { createAgentConnect, endEveryConnection } from "./agents.ts"
 import { gateExclusive, generation } from "./gate.ts"
@@ -464,6 +464,35 @@ describe("the REST API's policy check", () => {
     const outcomes = rows.map((r) => (r.details as { outcome: string }).outcome)
     expect(outcomes).toContain("ok")
     expect(outcomes).toContain("denied")
+  })
+})
+
+describe("the MCP server", () => {
+  it("takes calls, and refuses the stream that would keep a stopping server from exiting", async () => {
+    const ctx = contextOf(await freshDatabase())
+    const secret = `nops_mcp_${value()}`
+    await ctx.db.insert(user).values(owner)
+    await ctx.db
+      .insert(apiTokens)
+      .values({ userId: owner.id, name: "agent", kind: "mcp", prefix: "nops_mcp", tokenHash: sha256(secret) })
+    const mcp = mcpRoutes(ctx)
+    const headers = {
+      authorization: `Bearer ${secret}`,
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    }
+    const list = await mcp.request("/", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    })
+    expect(list.status).toBe(200)
+    for (const method of ["GET", "DELETE"]) {
+      const refused = await mcp.request("/", { method, headers })
+      expect(refused.status, method).toBe(405)
+      expect(refused.headers.get("allow"), method).toBe("POST")
+    }
+    expect((await mcp.request("/", { headers: { accept: headers.accept } })).status).toBe(401)
   })
 })
 

@@ -23,6 +23,7 @@ import {
 import { requireUser } from "../http/middleware.ts"
 import { actorName, type Env } from "../http/types.ts"
 import { instanceOverridesSchema } from "../lib/settings.ts"
+import { N8nError } from "../n8n/client.ts"
 import { policyScopes } from "../services/access.ts"
 import { canReach } from "../services/backups.ts"
 import { currentHealth, healthNow } from "../services/collection.ts"
@@ -400,15 +401,18 @@ export function instanceRoutes(ctx: Ctx) {
     if (!row) return c.json({ error: "not_found" }, 404)
     if (!isActive(row))
       return c.json({ error: "setup_incomplete", message: `Finish the setup of ${row.name} first.` }, 409)
-    const key = await refreshInstanceMeta(ctx, row).catch((e: Error) => ({ error: keyFailure(row.baseUrl, e) }))
-    if (key && "error" in key) {
-      if (can(row, "health") && row.collection === "direct") await checkDirect(ctx, row.id)
-      return c.json({ ok: true, key, poll: null, map: null, skipped: [] })
+    let fresh = row
+    let key: { error: string } | null = null
+    try {
+      fresh = (await refreshInstanceMeta(ctx, row)) ?? row
+    } catch (error) {
+      if (!(error instanceof N8nError)) throw error
+      key = { error: keyFailure(row.baseUrl, error) }
     }
-    const fresh = key ?? row
     const skipped: string[] = []
     if (!can(fresh, "health")) skipped.push("Health is not chosen, so it was not checked.")
     else if (fresh.collection === "direct") await checkDirect(ctx, fresh.id)
+    if (key) return c.json({ ok: true, key, poll: null, map: null, skipped })
     if (!can(fresh, "monitor")) skipped.push("Monitoring is not chosen, so failures were not read.")
     else if (unsupportedVersion(fresh)) skipped.push(`Failures were not read: ${unsupportedVersionText}`)
     const poll =
@@ -421,7 +425,7 @@ export function instanceRoutes(ctx: Ctx) {
       can(fresh, "map") && !unsupportedVersion(fresh)
         ? await syncWorkflows(ctx, fresh).catch((e: Error) => ({ error: e.message }))
         : null
-    return c.json({ ok: true, key: null, poll, map, skipped })
+    return c.json({ ok: true, key, poll, map, skipped })
   })
 
   const load = async (id: string) => {

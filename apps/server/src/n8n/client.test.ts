@@ -39,9 +39,27 @@ describe("N8nClient", () => {
 
   it("says that n8n may still be starting when it answers with a page instead of JSON", async () => {
     const fetch = vi.fn(async () => new Response("n8n is starting up. Please wait"))
-    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toThrow(
-      "n8n did not answer GET /discover with JSON; it may still be starting",
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toEqual(
+      new N8nError("n8n did not answer with JSON; it may still be starting", 0),
     )
+  })
+
+  it("keeps the reason when n8n cannot be reached for the key check", async () => {
+    const fetch = vi.fn(async () => Promise.reject(new TypeError("fetch failed")))
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toEqual(
+      new N8nError("fetch failed", 0),
+    )
+  })
+
+  it("leaves the outcome of a write open when n8n answers it with a page instead of JSON", async () => {
+    const fetch = vi.fn(async () => new Response("<html></html>"))
+    const write = new N8nClient("http://n", apiKey, fetch).createWorkflow({
+      name: "w",
+      nodes: [],
+      connections: {},
+      settings: {},
+    })
+    await expect(write).rejects.not.toBeInstanceOf(N8nError)
   })
 
   it("throws N8nError with the status on other failures", async () => {

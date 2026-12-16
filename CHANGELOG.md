@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - **Check now works while n8n does not answer.** When n8n was down, still starting or refused the API key, Check now stopped with "Something went wrong on the server". It now checks the health of an instance that n8n-ops checks directly, and says why n8n could not be read.
+- **An agent's idle MCP connection no longer holds up an update.** Some agents keep a connection to n8n-ops open to wait for messages it never sends. The server being replaced waited for that connection to close, up to its 10-minute stop timeout, and meanwhile no server checked health, read failures or sent alerts. n8n-ops now refuses that connection, as the MCP standard allows; the agent's tools work as before. The update that installs this version can still wait, because the server it replaces is the earlier version.
 
 ## [0.22.2] - 2026-12-15
 

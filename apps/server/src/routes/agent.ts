@@ -714,6 +714,8 @@ export function mcpRoutes(ctx: Ctx, webDir?: string) {
   })
   app.use("*", requireToken(ctx, "mcp"))
   app.all("/", async (c) => {
+    if (c.req.method !== "POST")
+      return c.json({ error: "method_not_allowed", message: "The MCP server takes only POST." }, 405, { Allow: "POST" })
     const who = c.get("actor") as TokenActor
     const actor = actorName(who)
     const s = slotsFor(ctx)

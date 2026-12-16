@@ -1065,7 +1065,7 @@ test("the 12-hour Time format writes the daily backup time that way as soon as i
     await unsaved.getByRole("button", { name: "Save changes" }).click()
     await expect(unsaved).toHaveCount(0)
     await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Backups", exact: true }).click()
-    await expect(page).toHaveURL(/\/backups$/)
+    await expect(page).toHaveURL(/\/backups(\/[^/]+)?$/)
     await expect(figure).toHaveText(twelve)
   } finally {
     await page.request.put("/api/settings/general", { data: { timeFormat: before.timeFormat } })

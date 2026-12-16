@@ -867,16 +867,51 @@ describe("PATCH /instances/:id", () => {
 })
 
 describe("POST /instances/:id/refresh", () => {
-  const refresh = async (id: string) => {
-    const res = await new Hono<Env>()
+  const request = (id: string) =>
+    new Hono<Env>()
       .route("/api/instances", instanceRoutes(ctx))
       .request(`http://ops.example.com/api/instances/${id}/refresh`, {
         method: "POST",
         headers: { origin: "http://ops.example.com" },
       })
+  const refresh = async (id: string) => {
+    const res = await request(id)
     expect(res.status).toBe(200)
-    return (await res.json()) as { map: unknown; skipped: string[] }
+    return (await res.json()) as { key: unknown; poll: unknown; map: unknown; skipped: string[] }
   }
+
+  it("checks the health and says why when n8n does not answer the key check", async () => {
+    reset()
+    const row = await instance({
+      chosenCapabilities: ["health", "monitor", "map"],
+      apiKeyEnc: ctx.secrets.encrypt(KEY),
+      scopes: allScopes,
+      scopesCheckedAt: new Date(),
+    })
+    n8n.healthy = false
+    n8n.failFrom = 1
+    const body = await refresh(row.id)
+    expect(body.key).toEqual({ error: `Cannot reach n8n at ${baseUrl}: n8n answered 500 for GET /discover` })
+    expect(body).toMatchObject({ poll: null, map: null })
+    expect(n8n.workflowReads).toBe(0)
+    expect(await read(row.id)).toMatchObject({ health: "down", scopes: allScopes })
+  })
+
+  it("says that n8n refused the API key", async () => {
+    reset()
+    const row = await instance({
+      chosenCapabilities: ["health"],
+      apiKeyEnc: ctx.secrets.encrypt(randomBytes(24).toString("hex")),
+    })
+    expect((await refresh(row.id)).key).toEqual({ error: "n8n refused the API key." })
+    expect((await read(row.id)).health).toBe("ok")
+  })
+
+  it("does not blame n8n for a failure of its own, such as a stored key it cannot open", async () => {
+    reset()
+    const row = await instance({ chosenCapabilities: ["health"], apiKeyEnc: "unreadable" })
+    expect((await request(row.id)).status).toBe(500)
+  })
 
   it("syncs the workflows too, where the map is chosen", async () => {
     reset()

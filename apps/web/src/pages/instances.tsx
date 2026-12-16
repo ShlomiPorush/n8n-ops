@@ -497,7 +497,7 @@ const kpisInPane = cn(
   "regular:@max-[36rem]/pane:**:data-[slot=kpi]:p-3.5",
 )
 
-type Refreshed = { poll: { error?: string } | null; map: { error?: string } | null }
+type Refreshed = { key: { error: string } | null; poll: { error?: string } | null; map: { error?: string } | null }
 
 function InstanceDetail({ id }: { id: string }) {
   const navigate = useNavigate()
@@ -517,8 +517,9 @@ function InstanceDetail({ id }: { id: string }) {
     failed: () => `check ${named()}`,
   })
   const checkNow = async () => {
-    const { poll, map } = await refresh.mutateAsync()
+    const { key, poll, map } = await refresh.mutateAsync()
     const failed = [
+      key && `Could not read ${named()}: ${key.error}`,
       poll?.error && `Could not read the failures of ${named()}: ${poll.error}`,
       map?.error && `Could not read the workflows of ${named()}: ${map.error}`,
     ]

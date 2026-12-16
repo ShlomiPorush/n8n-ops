@@ -115,7 +115,13 @@ export class N8nClient {
       return res.data?.scopes ?? []
     } catch (error) {
       if (error instanceof N8nError && error.status === 404 && error.body === ROUTE_UNKNOWN_TO_N8N) return null
-      throw error
+      if (error instanceof N8nError) throw error
+      throw new N8nError(
+        error instanceof SyntaxError
+          ? "n8n did not answer with JSON; it may still be starting"
+          : (error as Error).message,
+        0,
+      )
     }
   }
 

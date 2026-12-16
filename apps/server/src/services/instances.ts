@@ -33,6 +33,11 @@ export const activeOnly = eq(instances.setupState, "complete")
 
 export const withKey = isNotNull(instances.apiKeyEnc)
 
+const keyRefused = (error: unknown) => error instanceof N8nError && (error.status === 401 || error.status === 403)
+
+export const keyFailure = (baseUrl: string, error: unknown) =>
+  keyRefused(error) ? "n8n refused the API key." : `Cannot reach n8n at ${baseUrl}: ${(error as Error).message}`
+
 export type KeyTest =
   | { ok: true; version: string | null; scopes: string[] }
   | { ok: false; code: "key_refused" | "unsupported_version" | "unreachable"; error: string; version: string | null }
@@ -51,9 +56,7 @@ export async function testKey(baseUrl: string, apiKey: string, client = new N8nC
     if (scopes === null) return fail("unsupported_version", unsupportedVersionText)
     return { ok: true, version, scopes } satisfies KeyTest
   } catch (error) {
-    if (error instanceof N8nError && (error.status === 401 || error.status === 403))
-      return fail("key_refused", "n8n refused the API key.")
-    return fail("unreachable", `Cannot reach n8n at ${baseUrl}: ${(error as Error).message}`)
+    return fail(keyRefused(error) ? "key_refused" : "unreachable", keyFailure(baseUrl, error))
   }
 }
 

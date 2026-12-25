@@ -1,6 +1,5 @@
 import { type DateWriting, writingOf } from "@n8n-ops/shared"
-import { useQuery } from "@tanstack/react-query"
-import { api } from "./api"
+import { useMe } from "./me"
 
 export {
   type DateWriting,
@@ -12,15 +11,8 @@ export {
   formatTime,
 } from "@n8n-ops/shared"
 
-type General = { timezone?: string; dateFormat?: string; timeFormat?: string }
-
 export function useTimeFormat(): DateWriting {
-  const general = useQuery({
-    queryKey: ["/settings/general"],
-    queryFn: () => api<General>("/settings/general"),
-    staleTime: 5 * 60_000,
-  })
-  return writingOf(general.data)
+  return writingOf(useMe().data)
 }
 
 export function isoTime(value: string | number | Date): string | undefined {

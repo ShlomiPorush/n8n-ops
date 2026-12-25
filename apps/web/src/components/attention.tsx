@@ -16,6 +16,7 @@ import {
   type UncheckedItem,
 } from "@/lib/attention"
 import { loadView, refreshFailed } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { n, plural } from "@/lib/numbers"
 import { useProblemAction } from "@/lib/problem-actions"
 import { cn } from "@/lib/utils"
@@ -34,6 +35,7 @@ function ProblemRow({ a, onOpen }: { a: Extract<AttentionItem, { kind: "problem"
   const named = () => (title.length > 60 ? `${title.slice(0, 59)}…` : title)
   const resolve = useProblemAction(a.id, "resolve", named)
   const mute = useProblemAction(a.id, "mute", named)
+  const { act } = useRights()
   const to = attentionTarget(a)
   return (
     <AlertRow
@@ -52,16 +54,18 @@ function ProblemRow({ a, onOpen }: { a: Extract<AttentionItem, { kind: "problem"
         </>
       }
       actions={
-        <>
-          <BusyButton size="sm" icon={CheckCircle2} busyLabel="Resolving…" run={resolve}>
-            {single ? "Resolve" : "Resolve all"}
-            <span className="sr-only"> {title}</span>
-          </BusyButton>
-          <BusyButton size="sm" icon={BellOff} busyLabel="Muting…" run={mute}>
-            {single ? "Mute 24 h" : "Mute all 24 h"}
-            <span className="sr-only"> {title}</span>
-          </BusyButton>
-        </>
+        act && (
+          <>
+            <BusyButton size="sm" icon={CheckCircle2} busyLabel="Resolving…" run={resolve}>
+              {single ? "Resolve" : "Resolve all"}
+              <span className="sr-only"> {title}</span>
+            </BusyButton>
+            <BusyButton size="sm" icon={BellOff} busyLabel="Muting…" run={mute}>
+              {single ? "Mute 24 h" : "Mute all 24 h"}
+              <span className="sr-only"> {title}</span>
+            </BusyButton>
+          </>
+        )
       }
     >
       {single ? (
@@ -96,19 +100,21 @@ function AccessRow({ a, onOpen }: { a: Extract<AttentionItem, { kind: "access" }
       label="Access request"
       onOpen={onOpen}
       actions={
-        <BusyButton
-          size="sm"
-          variant="primary"
-          icon={Check}
-          busyLabel="Approving…"
-          run={() => approve.mutateAsync({ revision: a.revision })}
-        >
-          Approve
-          <span className="sr-only">
-            {" "}
-            access for {a.agent} on {a.name}
-          </span>
-        </BusyButton>
+        a.canDecide && (
+          <BusyButton
+            size="sm"
+            variant="primary"
+            icon={Check}
+            busyLabel="Approving…"
+            run={() => approve.mutateAsync({ revision: a.revision })}
+          >
+            Approve
+            <span className="sr-only">
+              {" "}
+              access for {a.agent} on {a.name}
+            </span>
+          </BusyButton>
+        )
       }
     />
   )
@@ -120,16 +126,19 @@ function BackupRow({ a, onOpen }: { a: Extract<AttentionItem, { kind: "backup" }
     success: () => `Backup of ${a.name} started`,
     failed: () => `start the backup of ${a.name}`,
   })
+  const { admin, act } = useRights()
   return (
     <PlainRow
       a={a}
       label={a.tone === "fail" ? "Backup failed" : "Backup"}
       onOpen={onOpen}
       actions={
-        <BusyButton size="sm" icon={Play} busyLabel="Starting…" disabled={a.running} run={() => run.mutateAsync()}>
-          {a.running ? "Running…" : "Run now"}
-          <span className="sr-only"> backup of {a.name}</span>
-        </BusyButton>
+        (a.id === "self" ? admin : act) && (
+          <BusyButton size="sm" icon={Play} busyLabel="Starting…" disabled={a.running} run={() => run.mutateAsync()}>
+            {a.running ? "Running…" : "Run now"}
+            <span className="sr-only"> backup of {a.name}</span>
+          </BusyButton>
+        )
       }
     />
   )
@@ -178,6 +187,8 @@ export function AttentionRow({ a, onOpen }: { a: AttentionItem; onOpen?: OpenIte
       return <PlainRow a={a} label={statusOf("health", a.health === "down" ? "down" : "warn").label} onOpen={onOpen} />
     case "worker":
       return <PlainRow a={a} label="Worker offline" onOpen={onOpen} />
+    case "approvers":
+      return <PlainRow a={a} label="Not heard" onOpen={onOpen} />
   }
 }
 

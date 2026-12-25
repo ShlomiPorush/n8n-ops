@@ -40,46 +40,68 @@ describe("POST /api/setup/account", () => {
   })
 })
 
-function failingSignUp(counts: number[], error: unknown) {
+function setUp({ held = true, counts, create }: { held?: boolean; counts: number[]; create: () => Promise<unknown> }) {
+  const created: unknown[] = []
+  const select = () => ({ from: async () => [{ n: counts.shift() ?? 0 }] })
   const ctx = {
     settings: { get: async (key: SectionName) => sections[key].parse(defaults[key]) },
-    db: { select: () => ({ from: async () => [{ n: counts.shift() ?? 0 }] }) },
+    db: {
+      select,
+      transaction: async (work: (tx: unknown) => Promise<unknown>) => work({ select, execute: async () => [{ held }] }),
+    },
     auth: async () => ({
       auth: {
         api: {
-          signUpEmail: async () => {
-            throw error
+          createUser: async (input: unknown) => {
+            created.push(input)
+            return create()
           },
         },
       },
     }),
-    audit: async () => {
-      throw new Error("audited a failed setup")
-    },
+    audit: async () => {},
   } as unknown as Ctx
-  return setupRoutes(ctx).request("http://ops.example.com/account", {
+  const res = setupRoutes(ctx).request("http://ops.example.com/account", {
     method: "POST",
     headers: { origin: "http://ops.example.com", "content-type": "application/json" },
-    body: JSON.stringify({ username: "operator", password: randomBytes(24).toString("hex") }),
+    body: JSON.stringify({ username: "Operator", password: randomBytes(24).toString("hex") }),
   })
+  return { res, created }
 }
 
-describe("POST /api/setup/account when Better Auth cannot create the account", () => {
-  const taken = APIError.from("UNPROCESSABLE_ENTITY", BASE_ERROR_CODES.FAILED_TO_CREATE_USER)
-
-  it("answers already_set_up when the account exists by then", async () => {
-    const res = await failingSignUp([0, 0, 1], taken)
-    expect(res.status).toBe(409)
-    expect(await res.json()).toEqual({ error: "already_set_up" })
+describe("POST /api/setup/account under the users lock", () => {
+  it("creates the first user as an admin with the username as typed", async () => {
+    const { res, created } = setUp({ counts: [0, 0], create: async () => ({ user: { id: "u1" } }) })
+    expect((await res).status).toBe(200)
+    expect(created).toEqual([
+      {
+        body: {
+          email: expect.stringMatching(/^[0-9a-f-]{36}@n8n-ops\.local$/),
+          password: expect.any(String),
+          name: "Operator",
+          role: "admin",
+          data: { username: "operator", displayUsername: "Operator" },
+        },
+      },
+    ])
   })
 
-  it("is a server error when no account exists", async () => {
-    expect((await failingSignUp([0, 0, 0], taken)).status).toBe(500)
+  it("answers already_set_up when the account exists by the time it holds the lock", async () => {
+    const { res, created } = setUp({ counts: [0, 1], create: async () => ({}) })
+    expect((await res).status).toBe(409)
+    expect(await (await res).json()).toEqual({ error: "already_set_up" })
+    expect(created).toEqual([])
   })
 
-  it("is a server error for any other failure, even once an account exists", async () => {
-    expect((await failingSignUp([0, 0, 1], new Error("connection lost"))).status).toBe(500)
-    const other = APIError.from("BAD_REQUEST", BASE_ERROR_CODES.FAILED_TO_CREATE_SESSION)
-    expect((await failingSignUp([0, 0, 1], other)).status).toBe(500)
+  it("answers busy while another setup holds the lock", async () => {
+    const { res, created } = setUp({ held: false, counts: [0], create: async () => ({}) })
+    expect((await res).status).toBe(409)
+    expect(((await (await res).json()) as { error: string }).error).toBe("busy")
+    expect(created).toEqual([])
+  })
+
+  it("is a server error when Better Auth cannot create the account", async () => {
+    const taken = APIError.from("UNPROCESSABLE_ENTITY", BASE_ERROR_CODES.FAILED_TO_CREATE_USER)
+    expect((await setUp({ counts: [0, 0], create: async () => Promise.reject(taken) }).res).status).toBe(500)
   })
 })

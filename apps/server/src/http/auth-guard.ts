@@ -4,7 +4,7 @@ import { PASSKEY_SIGN_IN } from "../auth/auth.ts"
 import type { Ctx } from "../context.ts"
 import { checkSession, withInheritedClocks } from "../services/session-policy.ts"
 import { addressOf, CLIENT_ADDRESS_HEADER, incomingOf } from "./address.ts"
-import { notSignedInAnswer, sessionEndedAnswer, signedIn } from "./middleware.ts"
+import { notSignedInAnswer, type SessionUser, sessionEndedAnswer, signedIn } from "./middleware.ts"
 
 export const PASSKEYS_OFF_TEXT = "Passkeys need a public URL. Set one under Settings > General."
 
@@ -47,7 +47,8 @@ export async function authRoute(ctx: Ctx, c: Context): Promise<Response> {
 
   const found = await auth.api.getSession({ headers: req.headers })
   if (!found) return auth.handler(req)
-  const u = found.user as typeof found.user & { username?: string | null; twoFactorEnabled?: boolean | null }
+  const u = found.user as SessionUser
+  if (u.banned) return path === "/get-session" ? c.json(null) : c.json({ error: "unauthorized" }, 401)
   const check = await checkSession(ctx, found.session.id, { mode: "request", actor: u.username ?? u.name })
   if (!check.ok) return path === "/get-session" ? c.json(null) : c.json(sessionEndedAnswer(check.reason), 401)
   if (!signedIn(u, check)) return path === "/get-session" ? c.json(null) : c.json(notSignedInAnswer, 401)

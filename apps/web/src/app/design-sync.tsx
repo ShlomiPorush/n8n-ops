@@ -1,18 +1,13 @@
-import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
-import { api, queryClient, readAfterSave } from "@/lib/api"
+import { queryClient, readAfterSave } from "@/lib/api"
 import { applyDesign } from "@/lib/design"
+import { ME, type Me, useMe } from "@/lib/me"
 
 const GENERAL = "/settings/general"
+const SHOWN = ["design", "timezone", "dateFormat", "timeFormat"] as const
 
 export function DesignSync() {
-  const general = useQuery({
-    queryKey: [GENERAL],
-    queryFn: () => api<{ design?: string }>(GENERAL),
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-  })
-  const design = general.data?.design
+  const design = useMe().data?.design
   useEffect(() => applyDesign(design), [design])
   useEffect(() => {
     const onFocus = () => readAgain()
@@ -33,7 +28,7 @@ let lastRead = 0
 export function readAgain(now = Date.now()) {
   if (now - lastRead < 1000) return
   lastRead = now
-  void readAfterSave({ queryKey: [GENERAL] })
+  void readAfterSave({ queryKey: [ME] })
 }
 
 export function onPageShow(e: Pick<PageTransitionEvent, "persisted">) {
@@ -42,5 +37,7 @@ export function onPageShow(e: Pick<PageTransitionEvent, "persisted">) {
 
 export function afterGeneralSave(sent: Record<string, unknown>) {
   queryClient.setQueryData<Record<string, unknown>>([GENERAL], (old) => ({ ...old, ...sent }))
+  const shown = Object.fromEntries(SHOWN.filter((k) => k in sent).map((k) => [k, sent[k]]))
+  queryClient.setQueryData<Me>([ME], (old) => (old ? { ...old, ...shown } : old))
   applyDesign(sent.design)
 }

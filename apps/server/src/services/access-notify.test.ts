@@ -5,7 +5,6 @@ import {
   decideButtons,
   editButtons,
   type InstanceInfo,
-  isApprover,
   parsePress,
   presetMinutes,
   type RequestInfo,
@@ -55,21 +54,6 @@ const approved = {
   callCount: 0,
   refusedCount: 0,
 }
-
-describe("who may approve in Telegram", () => {
-  it("is anyone listed, by user ID or @username", () => {
-    expect(isApprover(["123", "@Shlomi"], "-1001", { id: 123 })).toBe(true)
-    expect(isApprover(["123", "@Shlomi"], "-1001", { id: 9, username: "shlomi" })).toBe(true)
-    expect(isApprover(["123", "@Shlomi"], "-1001", { id: 9, username: "someone" })).toBe(false)
-  })
-
-  it("is only the user of a private chat when nobody is listed", () => {
-    expect(isApprover([], "4242", { id: 4242 })).toBe(true)
-    expect(isApprover([], "4242", { id: 999 })).toBe(false)
-    expect(isApprover([], "-1004242", { id: 4242 })).toBe(false)
-    expect(isApprover([], "4242", undefined)).toBe(false)
-  })
-})
 
 describe("request messages", () => {
   const outcome = (...args: Parameters<typeof accessOutcome>) => {

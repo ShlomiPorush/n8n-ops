@@ -37,6 +37,7 @@ import { useMediaQuery } from "@/hooks/use-mobile"
 import { useApi, useApiMutation } from "@/lib/api"
 import { SPLIT_QUERY } from "@/lib/behavior"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { formatSize, n, plural } from "@/lib/numbers"
 import type { RestoreView } from "@/lib/restore"
 import { formatClock, formatClockAt, formatDay, formatTime, isoTime, useTimeFormat } from "@/lib/time"
@@ -94,7 +95,7 @@ type Summary = {
   backupTime: string
   destinations: (Target & { enabled: boolean; isDefault: boolean; where: string })[]
   instances: BackupRow[]
-  self: { lastRun: Run | null; lastOk: Run | null; destinations: Target[]; staleBackupHours: number }
+  self: { lastRun: Run | null; lastOk: Run | null; destinations: Target[]; staleBackupHours: number } | null
 }
 
 const stale = (row: BackupRow) =>
@@ -117,6 +118,7 @@ export function BackupsPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const data = useApi<Summary>("/backups", { refetchInterval: 10_000 })
+  const { admin, act } = useRights()
   const beside = useMediaQuery(SPLIT_QUERY)
   const view = loadView(data)
   const w = useTimeFormat()
@@ -134,17 +136,21 @@ export function BackupsPage() {
   const rows: BackupRow[] = s
     ? [
         ...instances,
-        {
-          id: "self",
-          name: "n8n-ops database",
-          lastRun: s.self.lastRun,
-          lastOk: s.self.lastOk,
-          destinations: s.self.destinations,
-          backupTime: s.backupTime,
-          staleBackupHours: s.self.staleBackupHours,
-          withSecrets: true,
-          backup: true,
-        },
+        ...(s.self
+          ? [
+              {
+                id: "self",
+                name: "n8n-ops database",
+                lastRun: s.self.lastRun,
+                lastOk: s.self.lastOk,
+                destinations: s.self.destinations,
+                backupTime: s.backupTime,
+                staleBackupHours: s.self.staleBackupHours,
+                withSecrets: true,
+                backup: true,
+              },
+            ]
+          : []),
       ]
     : []
   const late = backedUp.length - okCount
@@ -180,7 +186,12 @@ export function BackupsPage() {
             : "Every backup is encrypted with your backup public key before it is written. Click an instance for its history and restore."
         }
       />
-      {s && !s.configured && (
+      {s && !s.configured && !admin && (
+        <Locked title="Backups are not set up">
+          An admin adds a backup destination and a backup key. Until then, no backup is written.
+        </Locked>
+      )}
+      {s && !s.configured && admin && (
         <Locked
           title="Backups are not set up"
           to={enabled.length ? "/settings/keys" : "/settings/destinations"}
@@ -225,20 +236,22 @@ export function BackupsPage() {
             tone={late || none ? "warn" : undefined}
           />
           <Kpi label="Daily backup time" icon={ClockIcon} value={formatClockAt(s.backupTime, w)} />
-          <Kpi
-            label="Destinations"
-            icon={HardDriveIcon}
-            value={
-              enabled.length ? (
-                <span className="block truncate text-body font-normal" title={enabled.map((d) => d.where).join("\n")}>
-                  {enabled.map((d) => d.name).join(", ")}
-                </span>
-              ) : (
-                <span className="text-body font-normal text-muted-foreground">none on</span>
-              )
-            }
-            to="/settings/destinations"
-          />
+          {admin && (
+            <Kpi
+              label="Destinations"
+              icon={HardDriveIcon}
+              value={
+                enabled.length ? (
+                  <span className="block truncate text-body font-normal" title={enabled.map((d) => d.where).join("\n")}>
+                    {enabled.map((d) => d.name).join(", ")}
+                  </span>
+                ) : (
+                  <span className="text-body font-normal text-muted-foreground">none on</span>
+                )
+              }
+              to="/settings/destinations"
+            />
+          )}
         </Kpis>
       )}
       {view === "failed" ? (
@@ -252,7 +265,9 @@ export function BackupsPage() {
       ) : (
         <>
           <FilterBar
-            count={s ? `${plural(instances.length, "instance")} and the n8n-ops database` : undefined}
+            count={
+              s ? `${plural(instances.length, "instance")}${s.self ? " and the n8n-ops database" : ""}` : undefined
+            }
             sort={{ control: sort.control, name: "backups" }}
           />
           <Table items={items}>
@@ -327,7 +342,7 @@ export function BackupsPage() {
                   s?.configured &&
                   (!r.backup ? (
                     <span className="text-small text-muted-foreground">Backup is not chosen</span>
-                  ) : nowhere ? (
+                  ) : !(r.id === "self" ? admin : act) ? null : nowhere ? (
                     <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
                       {button}
                       <span id={`run-reason-${r.id}`} className="text-small text-muted-foreground">
@@ -454,6 +469,7 @@ function Copies({ copies }: { copies: Copy[] }) {
 
 function BackupHistory({ id, name }: { id: string; name: string }) {
   useCrumb(name || null)
+  const { admin } = useRights()
   const runs = useApi<Run[]>(`/backups/${id}/runs`, { refetchInterval: 5_000 })
   const navigate = useNavigate()
   const list = runs.data ?? []
@@ -540,14 +556,14 @@ function BackupHistory({ id, name }: { id: string; name: string }) {
                   {r.sizeBytes === null ? <NoValue /> : formatSize(r.sizeBytes)}
                 </TableCell>
                 <TableCell className="text-end align-top">
-                  {restorable(r) && id !== "self" && (
+                  {admin && restorable(r) && id !== "self" && (
                     <Button size="sm" onClick={() => navigate(`/backups/${id}/runs/${r.id}`)}>
                       <RotateCcw /> Restore
                     </Button>
                   )}
                 </TableCell>
               </TableRow>,
-              r.proxyFix && (
+              admin && r.proxyFix && (
                 <TableRow key={`${r.id}-fix`}>
                   <TableCell colSpan={6} className="whitespace-normal">
                     <ProxyFixBlock fix={r.proxyFix} refresh={[`/backups/${id}/runs`]} />
@@ -558,13 +574,13 @@ function BackupHistory({ id, name }: { id: string; name: string }) {
           </TableBody>
         </Table>
       )}
-      {id === "self" && (
+      {id === "self" && admin && (
         <p className="text-muted-foreground">
           Restore the n8n-ops database with{" "}
           <Copyable value="age -d -i key.txt file.dump.age | pg_restore -d …" label="Copy command" />.
         </p>
       )}
-      {id !== "self" && <RecentRestores instanceId={id} />}
+      {admin && id !== "self" && <RecentRestores instanceId={id} />}
     </div>
   )
 }

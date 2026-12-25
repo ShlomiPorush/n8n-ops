@@ -17,6 +17,7 @@ import { useApi } from "@/lib/api"
 import { useAttention } from "@/lib/attention"
 import { auditAction, auditTarget } from "@/lib/audit-text"
 import { type Loadable, loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { healthCounts, n, plural } from "@/lib/numbers"
 import { cn } from "@/lib/utils"
 import { behind, healthLabel, type InstanceRow, LastKnown } from "./instances"
@@ -42,12 +43,15 @@ const timeline =
   "regular:relative regular:border-t-0 regular:ps-[calc(var(--spacing-pad-x)+22px)] regular:before:absolute regular:before:start-pad-x regular:before:top-[19px] regular:before:size-2 regular:before:rounded-full regular:before:bg-muted-foreground/40 regular:before:ring-4 regular:before:ring-panel regular:after:absolute regular:after:start-[calc(var(--spacing-pad-x)+3.5px)] regular:after:top-7 regular:after:-bottom-5 regular:after:w-px regular:after:bg-line regular:last:after:hidden"
 
 export function OverviewPage() {
+  const { admin } = useRights()
   const overview = useApi<Overview>("/overview", { refetchInterval: 15_000 })
-  const checklist = useApi<{ telegram: boolean; storage: boolean; instance: boolean }>("/setup/checklist")
+  const checklist = useApi<{ telegram: boolean; storage: boolean; instance: boolean }>(
+    admin ? "/setup/checklist" : null,
+  )
   const instances = useApi<{ latestVersion: string | null; instances: InstanceRow[] }>("/instances", {
     refetchInterval: 15_000,
   })
-  const activity = useApi<AuditEntry[]>("/admin/audit", { refetchInterval: 30_000 })
+  const activity = useApi<AuditEntry[]>(admin ? "/admin/audit" : null, { refetchInterval: 30_000 })
   const o = overview.data
   const order: Record<string, number> = { down: 0, warn: 1, unknown: 2, ok: 3 }
   const rows = (instances.data?.instances ?? [])
@@ -72,7 +76,7 @@ export function OverviewPage() {
   return (
     <Page
       title="Overview"
-      live={[overview, instances, activity]}
+      live={admin ? [overview, instances, activity] : [overview, instances]}
       description={
         o && a
           ? `${plural(a.total, "thing needs", "things need")} you · ${plural(o.stats.openProblems, "open problem")} across ${plural(o.stats.instances, "instance")}`
@@ -170,49 +174,53 @@ export function OverviewPage() {
               <Empty
                 title="No instances yet."
                 action={
-                  <Link to="/instances" className="font-semibold underline">
-                    Add an instance
-                  </Link>
+                  admin && (
+                    <Link to="/instances" className="font-semibold underline">
+                      Add an instance
+                    </Link>
+                  )
                 }
               >
-                Add your n8n instances on the Instances page.
+                {admin ? "Add your n8n instances on the Instances page." : "An admin adds the n8n instances."}
               </Empty>
             ) : (
               rows.map((i) => <InstanceLine key={i.id} i={i} latest={instances.data?.latestVersion ?? null} />)
             )}
           </Panel>
 
-          <Panel>
-            <PanelHead
-              title="Recent Activity"
-              description="Sign-ins, changes and decisions, newest first."
-              more={{ to: "/audit", label: "Full audit log" }}
-            />
-            {loadView(activity) === "failed" ? (
-              <LoadError what="recent activity" error={activity.error} retry={() => activity.refetch()} />
-            ) : !activity.data ? (
-              <Loading />
-            ) : events.length === 0 ? (
-              <Empty title="Nothing recorded yet.">Sign-ins and changes appear here.</Empty>
-            ) : (
-              events.map((e) => (
-                <Row key={e.id} className={cn("grid gap-0.5", timeline)}>
-                  <span className="min-w-0">
-                    <span className="font-semibold">{auditAction(e.action)}</span>
-                    {e.target && (
-                      <span className="text-muted-foreground">
-                        {" · "}
-                        <UserText>{auditTarget(e.target)}</UserText>
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-small text-muted-foreground">
-                    <UserText>{e.actor}</UserText> · <TimeAgo value={e.at} />
-                  </span>
-                </Row>
-              ))
-            )}
-          </Panel>
+          {admin && (
+            <Panel>
+              <PanelHead
+                title="Recent Activity"
+                description="Sign-ins, changes and decisions, newest first."
+                more={{ to: "/audit", label: "Full audit log" }}
+              />
+              {loadView(activity) === "failed" ? (
+                <LoadError what="recent activity" error={activity.error} retry={() => activity.refetch()} />
+              ) : !activity.data ? (
+                <Loading />
+              ) : events.length === 0 ? (
+                <Empty title="Nothing recorded yet.">Sign-ins and changes appear here.</Empty>
+              ) : (
+                events.map((e) => (
+                  <Row key={e.id} className={cn("grid gap-0.5", timeline)}>
+                    <span className="min-w-0">
+                      <span className="font-semibold">{auditAction(e.action)}</span>
+                      {e.target && (
+                        <span className="text-muted-foreground">
+                          {" · "}
+                          <UserText>{auditTarget(e.target)}</UserText>
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-small text-muted-foreground">
+                      <UserText>{e.actor}</UserText> · <TimeAgo value={e.at} />
+                    </span>
+                  </Row>
+                ))
+              )}
+            </Panel>
+          )}
         </div>
       </div>
     </Page>

@@ -9,6 +9,7 @@ import { AREAS, DATA_SENTENCE, honoPath, listing, OPEN, REVISION, updateSkillNot
 const PEOPLE = "a page or API of the console, for a signed-in person only"
 const OAUTH = "the authorization server's own endpoint, not a call made as the person"
 const SIGN_IN = "sign-in, two-factor and passkeys (Better Auth), for people only"
+const USERS = "managing users is for admins only"
 const CLOSED: Record<string, string> = {
   "ALL /*": "the console's web pages and their files",
   "ALL /api/*": "the API's catch-all (not found)",
@@ -20,10 +21,27 @@ const CLOSED: Record<string, string> = {
   "ALL /api/destinations/*": PEOPLE,
   "ALL /api/events/*": PEOPLE,
   "ALL /api/instances/*": PEOPLE,
+  "ALL /api/instances/:id{[0-9a-fA-F-]{36}}": PEOPLE,
+  "ALL /api/instances/:id{[0-9a-fA-F-]{36}}/*": PEOPLE,
   "ALL /api/overview/*": PEOPLE,
   "ALL /api/problems/*": PEOPLE,
   "ALL /api/session/*": "the browser session's clocks, for a signed-in person only",
   "ALL /api/settings/*": "settings are for people only",
+  "ALL /api/users/*": USERS,
+  "GET /api/users": USERS,
+  "POST /api/users": USERS,
+  "PATCH /api/users/:id": USERS,
+  "PUT /api/users/:id/role": USERS,
+  "POST /api/users/:id/disable": USERS,
+  "POST /api/users/:id/enable": USERS,
+  "POST /api/users/:id/invite": USERS,
+  "PUT /api/users/:id/instances": USERS,
+  "ALL /api/account/*": "the signed-in person's own Telegram link",
+  "GET /api/account/telegram": "the signed-in person's own Telegram link",
+  "POST /api/account/telegram/link": "the signed-in person's own Telegram link",
+  "POST /api/account/telegram/confirm": "the signed-in person's own Telegram link",
+  "POST /api/account/telegram/decline": "the signed-in person's own Telegram link",
+  "DELETE /api/account/telegram": "the signed-in person's own Telegram link",
   "ALL /api/v1/*": "the agent API's token check and body limit, and its catch-all (not found)",
   "ALL /api/workers/*": PEOPLE,
   "ALL /api/workflows/*": PEOPLE,
@@ -77,6 +95,7 @@ const CLOSED: Record<string, string> = {
   "GET /api/problems/:id/failures/:failureId": PEOPLE,
   "GET /api/problems/rows": PEOPLE,
   "GET /api/session": "the browser session's clocks, for a signed-in person only",
+  "GET /api/session/me": "the signed-in person's own role and display settings",
   "GET /api/settings/:section": "settings are for people only",
   "GET /api/setup/checklist": "first-run setup, for a person in the browser",
   "GET /api/setup/status": "first-run setup, for a person in the browser",
@@ -104,6 +123,7 @@ const CLOSED: Record<string, string> = {
   "POST /api/alerts/test/telegram": PEOPLE,
   "POST /api/auth/*": SIGN_IN,
   "POST /api/backups/:instanceId/run": PEOPLE,
+  "POST /api/backups/self/run": PEOPLE,
   "POST /api/backups/restores/:id/check": PEOPLE,
   "POST /api/backups/restores/:id/confirm": PEOPLE,
   "POST /api/backups/runs/:runId/inspect": PEOPLE,
@@ -226,15 +246,23 @@ describe("the closed route table", () => {
 
 describe("the endpoints listing", () => {
   it("lists only the areas a connection holds, with the revision", () => {
-    const readOnly = listing(["read"])
+    const readOnly = listing(["read"], true)
     expect(readOnly.revision).toBe(REVISION)
     expect(readOnly.revision).toMatch(/^[A-Za-z0-9._-]{1,128}$/)
     expect(readOnly.endpoints.some((e) => e.area === "access")).toBe(false)
     expect(readOnly.count).toBe(readOnly.endpoints.length)
-    expect(listing(["read", "access"]).endpoints.some((e) => e.path === "/api/v1/access-requests")).toBe(true)
-    expect(listing(["read", "access"], "access").endpoints.every((e) => e.area === "access" || e.area === "any")).toBe(
-      true,
-    )
+    expect(listing(["read", "access"], true).endpoints.some((e) => e.path === "/api/v1/access-requests")).toBe(true)
+    expect(
+      listing(["read", "access"], true, "access").endpoints.every((e) => e.area === "access" || e.area === "any"),
+    ).toBe(true)
+  })
+
+  it("leaves the Workers out for an agent whose account is not an admin", () => {
+    const paths = (admin: boolean) => listing(["read"], admin).endpoints.map((e) => e.path)
+    expect(paths(true)).toEqual(expect.arrayContaining(["/api/v1/workers", "/api/v1/worker-health"]))
+    expect(paths(false)).not.toContain("/api/v1/workers")
+    expect(paths(false)).not.toContain("/api/v1/worker-health")
+    expect(paths(false)).toContain("/api/v1/problems")
   })
 })
 

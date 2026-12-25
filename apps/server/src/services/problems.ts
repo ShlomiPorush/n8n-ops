@@ -23,6 +23,7 @@ import { extractFailure } from "../n8n/execution.ts"
 import { enqueueProblemAlert, type ProblemAlertReason, problemAlertSettings } from "./alerts.ts"
 import { type Cause, causeOf } from "./cause.ts"
 import { clientFor, type Instance } from "./instances.ts"
+import { type Acting, type Reach, reaches, reachesAll, reachNow } from "./reach.ts"
 
 export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0]
 export type DbLike = Db | Tx
@@ -501,6 +502,26 @@ export function receiptRefusal(
 
 export type ProblemAudit = Omit<AuditEntry, "target">
 
+export class OutOfReachError extends Error {
+  constructor() {
+    super(
+      "This problem also affects instances you cannot reach. Act on your own workflows one at a time, or ask an admin.",
+    )
+  }
+}
+
+function mayChange(reach: Reach, rows: { instanceId: string }[]) {
+  if (!rows.some((r) => reaches(reach, r.instanceId))) return false
+  if (
+    !reachesAll(
+      reach,
+      rows.map((r) => r.instanceId),
+    )
+  )
+    throw new OutOfReachError()
+  return true
+}
+
 const clipped = (text: string, max = 120) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
 export function auditTarget(problem: Pick<Problem, "errorMessage">, rows: AffectedWorkflow[], one: boolean) {
@@ -544,18 +565,21 @@ export async function applyProblemAction(
     now = new Date(),
     audit,
     fromMessage = false,
+    reach,
   }: {
     affectedWorkflowId?: string
     muteHours?: number
     now?: Date
     audit?: ProblemAudit
     fromMessage?: boolean
-  } = {},
+    reach: Acting
+  },
 ): Promise<{ problem: Problem; rows: AffectedWorkflow[]; changed: boolean; receipt: ProblemReceipt | null } | null> {
   return retrying(() =>
     ctx.db.transaction(async (tx) => {
+      const allowed = await reachNow(tx, reach)
       const locked = await lockProblem(tx, id, { affectedWorkflowId, followMerge: fromMessage })
-      if (!locked) return null
+      if (!locked || !mayChange(allowed, locked.rows)) return null
       const { problem, rows } = locked
       const change = affectedWorkflowId ? actionChange : wholeProblemChange
       const changes = rows.flatMap((row) => {
@@ -598,10 +622,11 @@ export async function undoProblemAction(
   ctx: Pick<Ctx, "db" | "audit">,
   id: string,
   receiptId: string,
-  { now = new Date(), audit }: { now?: Date; audit?: ProblemAudit } = {},
+  { now = new Date(), audit, reach }: { now?: Date; audit?: ProblemAudit; reach: Acting },
 ): Promise<{ ok: true; problem: Problem; receipt: ProblemReceipt } | { ok: false; error: UndoRefusal }> {
   return retrying(() =>
     ctx.db.transaction(async (tx) => {
+      const allowed = await reachNow(tx, reach)
       const [problem] = await tx.select().from(problems).where(eq(problems.id, id)).for("update")
       if (!problem) return { ok: false as const, error: "receipt_not_found" as const }
       const [receipt] = await tx.select().from(problemReceipts).where(eq(problemReceipts.id, receiptId)).for("update")
@@ -614,8 +639,18 @@ export async function undoProblemAction(
         .where(inArray(affectedWorkflows.id, ids))
         .orderBy(asc(affectedWorkflows.id))
         .for("update")
-      const byId = new Map(rows.map((r) => [r.id, r]))
       const whole = receipt.affectedWorkflowId === null
+      const touched = whole
+        ? [
+            ...rows,
+            ...(await tx
+              .select({ instanceId: affectedWorkflows.instanceId })
+              .from(affectedWorkflows)
+              .where(eq(affectedWorkflows.problemId, id))),
+          ]
+        : rows
+      if (!mayChange(allowed, touched)) return { ok: false as const, error: "receipt_not_found" as const }
+      const byId = new Map(rows.map((r) => [r.id, r]))
       const unchanged =
         !problem.mergedInto &&
         (!whole || problem.version === receipt.problemVersion) &&
@@ -663,11 +698,19 @@ export async function mergeProblems(
   ctx: Pick<Ctx, "db" | "audit">,
   fromId: string,
   intoId: string,
-  { audit }: { audit?: ProblemAudit } = {},
+  { audit, reach }: { audit?: ProblemAudit; reach: Acting },
 ) {
   return retrying(() =>
     ctx.db.transaction(async (tx) => {
+      const allowed = await reachNow(tx, reach)
       const [from, into] = await lockPair(tx, fromId, intoId)
+      for (const problem of [from, into]) {
+        const rows = await tx
+          .select({ instanceId: affectedWorkflows.instanceId })
+          .from(affectedWorkflows)
+          .where(eq(affectedWorkflows.problemId, problem.id))
+        if (!mayChange(allowed, rows)) throw new Error("problem not found")
+      }
       if (audit)
         await ctx.audit(
           {
@@ -696,13 +739,14 @@ export async function splitAffectedWorkflow(
   ctx: Pick<Ctx, "db" | "audit">,
   problemId: string,
   affectedWorkflowId: string,
-  { audit }: { audit?: ProblemAudit } = {},
+  { audit, reach }: { audit?: ProblemAudit; reach: Acting },
 ) {
   return retrying(() =>
     ctx.db.transaction(async (tx) => {
+      const allowed = await reachNow(tx, reach)
       const locked = await lockProblem(tx, problemId)
       const row = locked?.rows.find((r) => r.id === affectedWorkflowId)
-      if (!locked || !row) return null
+      if (!locked || !row || !reaches(allowed, row.instanceId) || !mayChange(allowed, locked.rows)) return null
       if (locked.rows.length < 2) throw new Error("the problem has only this workflow")
       const [made] = await tx
         .insert(problems)

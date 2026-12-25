@@ -3,18 +3,26 @@ import type { Ctx } from "../context.ts"
 import { backupRuns, type Health, instances, workflows } from "../db/schema.ts"
 import { likeContains } from "../lib/like.ts"
 import { grantableScopes } from "./access.ts"
+import { HIDDEN_BACKUP_ERROR } from "./backups.ts"
 import { currentHealth, type HealthNow } from "./collection.ts"
 import { checkFacts } from "./health-history.ts"
 import { activeOnly, effectiveScopes, latestN8nVersion } from "./instances.ts"
 import { problemDetail, problemFailure, problemPage, regroupedView } from "./problem-view.ts"
+import { inReach, type Reach } from "./reach.ts"
+
+export type AgentScope = { admin: boolean; reach: Reach }
 
 export async function agentProblems(
   ctx: Ctx,
+  { reach }: AgentScope,
   opts: { status?: string; instance?: string; q?: string; limit?: number },
 ) {
   let instanceId: string | undefined
   if (opts.instance) {
-    const [row] = await ctx.db.select({ id: instances.id }).from(instances).where(eq(instances.name, opts.instance))
+    const [row] = await ctx.db
+      .select({ id: instances.id })
+      .from(instances)
+      .where(and(eq(instances.name, opts.instance), inReach(instances.id, reach)))
     if (!row) return []
     instanceId = row.id
   }
@@ -24,16 +32,23 @@ export async function agentProblems(
     q: opts.q,
     limit: Math.min(opts.limit ?? 50, 200),
     order: "recent",
+    reach,
   })
   return items
 }
 
-export async function agentProblem(ctx: Ctx, id: string, affectedWorkflowId?: string) {
-  return (await regroupedView(ctx, id)) ?? problemDetail(ctx, id, affectedWorkflowId)
+export async function agentProblem(ctx: Ctx, { reach }: AgentScope, id: string, affectedWorkflowId?: string) {
+  return (await regroupedView(ctx, reach, id)) ?? problemDetail(ctx, reach, id, affectedWorkflowId)
 }
 
-export async function agentFailure(ctx: Ctx, problemId: string, failureId?: string, affectedWorkflowId?: string) {
-  return problemFailure(ctx, problemId, { failure: failureId, workflow: affectedWorkflowId })
+export async function agentFailure(
+  ctx: Ctx,
+  { reach }: AgentScope,
+  problemId: string,
+  failureId?: string,
+  affectedWorkflowId?: string,
+) {
+  return problemFailure(ctx, reach, problemId, { failure: failureId, workflow: affectedWorkflowId })
 }
 
 const healthFields = (i: { id: string; health: Health }, now: Map<string, HealthNow>) => {
@@ -46,9 +61,13 @@ const healthFields = (i: { id: string; health: Health }, now: Map<string, Health
   }
 }
 
-export async function agentInstances(ctx: Ctx) {
+export async function agentInstances(ctx: Ctx, { reach }: AgentScope) {
   const latest = await latestN8nVersion(ctx)
-  const rows = await ctx.db.select().from(instances).where(activeOnly).orderBy(asc(instances.name))
+  const rows = await ctx.db
+    .select()
+    .from(instances)
+    .where(and(activeOnly, inReach(instances.id, reach)))
+    .orderBy(asc(instances.name))
   const now = await currentHealth(ctx, rows)
   const settings = await Promise.all(rows.map((i) => ctx.settings.forInstance(i.overrides)))
   return rows.map((i, n) => ({
@@ -70,11 +89,11 @@ export async function agentInstances(ctx: Ctx) {
   }))
 }
 
-export async function agentQueues(ctx: Ctx) {
+export async function agentQueues(ctx: Ctx, { reach }: AgentScope) {
   const rows = await ctx.db
     .select()
     .from(instances)
-    .where(and(eq(instances.queueMode, true), activeOnly))
+    .where(and(eq(instances.queueMode, true), activeOnly, inReach(instances.id, reach)))
   const now = await currentHealth(ctx, rows)
   return rows.map((i) => {
     const d = i.healthDetail as { queue?: unknown; workers?: unknown; backlogActive?: boolean } | null
@@ -89,8 +108,12 @@ export async function agentQueues(ctx: Ctx) {
   })
 }
 
-export async function agentBackups(ctx: Ctx) {
-  const rows = await ctx.db.select().from(instances).where(activeOnly).orderBy(asc(instances.name))
+export async function agentBackups(ctx: Ctx, { admin, reach }: AgentScope) {
+  const rows = await ctx.db
+    .select()
+    .from(instances)
+    .where(and(activeOnly, inReach(instances.id, reach)))
+    .orderBy(asc(instances.name))
   return Promise.all(
     rows.map(async (i) => {
       const [last] = await ctx.db
@@ -113,7 +136,13 @@ export async function agentBackups(ctx: Ctx) {
         .limit(1)
       return {
         instance: i.name,
-        lastRun: last ? { status: last.status, startedAt: last.startedAt, error: last.error } : null,
+        lastRun: last
+          ? {
+              status: last.status,
+              startedAt: last.startedAt,
+              error: admin || !last.error ? last.error : HIDDEN_BACKUP_ERROR,
+            }
+          : null,
         lastSuccess: lastOk
           ? { at: lastOk.startedAt, includesSecrets: lastOk.includesSecrets, sizeBytes: lastOk.sizeBytes }
           : null,
@@ -127,11 +156,14 @@ export const WORKFLOWS_DEFAULT = 100
 
 export async function agentWorkflows(
   ctx: Ctx,
-  opts: { q?: string; instance?: string; limit?: number; offset?: number },
+  { reach }: AgentScope,
+  opts: { q?: string; instance?: string; limit?: number; offset?: number; mayRequest: boolean },
 ) {
   const limit = Math.min(opts.limit ?? WORKFLOWS_DEFAULT, WORKFLOWS_MAX)
   const offset = opts.offset ?? 0
   const where: SQL[] = []
+  const reachable = inReach(instances.id, reach)
+  if (reachable) where.push(reachable)
   if (opts.q) {
     const like = likeContains(opts.q)
     const path = opts.q.replace(/^https?:\/\/[^/]+/, "").replace(/^\/webhook(-test)?\//, "")
@@ -160,13 +192,13 @@ export async function agentWorkflows(
         .from(workflows)
         .innerJoin(instances, eq(workflows.instanceId, instances.id))
         .where(filter)
-      return { rows, total: counted?.total ?? 0, all: await tx.select().from(instances) }
+      return { rows, total: counted?.total ?? 0, all: await tx.select().from(instances).where(reachable) }
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   )
   const policies = new Map(
     all.map((i) => {
-      const scopes = grantableScopes(i)
+      const scopes = opts.mayRequest ? grantableScopes(i) : []
       return [i.name, { requestable: scopes.length > 0, grantableScopes: scopes }]
     }),
   )

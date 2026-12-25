@@ -31,22 +31,24 @@ const causeColumns = () => ({
   kind: text("kind").$type<CauseKind>(),
 })
 
-export const user = pgTable(
-  "auth_user",
-  {
-    id: text("id").primaryKey(),
-    name: text("name").notNull(),
-    email: text("email").notNull().unique(),
-    emailVerified: boolean("email_verified").notNull().default(false),
-    image: text("image"),
-    username: text("username").unique(),
-    displayUsername: text("display_username"),
-    twoFactorEnabled: boolean("two_factor_enabled").default(false),
-    createdAt: created(),
-    updatedAt: updated(),
-  },
-  () => [uniqueIndex("auth_user_single").on(sql`(true)`)],
-)
+export type Role = "admin" | "operator" | "viewer"
+
+export const user = pgTable("auth_user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  username: text("username").unique(),
+  displayUsername: text("display_username"),
+  twoFactorEnabled: boolean("two_factor_enabled").default(false),
+  role: text("role").$type<Role>().notNull().default("viewer"),
+  banned: boolean("banned").default(false),
+  banReason: text("ban_reason"),
+  banExpires: ts("ban_expires"),
+  createdAt: created(),
+  updatedAt: updated(),
+})
 
 export const session = pgTable("auth_session", {
   id: text("id").primaryKey(),
@@ -65,6 +67,7 @@ export const session = pgTable("auth_session", {
   endedReason: text("ended_reason"),
   endedAt: ts("ended_at"),
   twoFactorVerified: boolean("two_factor_verified").notNull().default(false),
+  impersonatedBy: text("impersonated_by"),
 })
 
 export const account = pgTable("auth_account", {
@@ -167,6 +170,9 @@ export const apiTokens = pgTable("api_tokens", {
   redirectHost: text("redirect_host"),
   approvedBy: text("approved_by"),
   endReason: text("end_reason"),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id),
 })
 
 export const oauthStore = pgTable(
@@ -303,6 +309,45 @@ export const instances = pgTable("instances", {
 })
 
 export type AgentAccessPolicy = { enabled: boolean; scopes: string[] }
+
+export const userAccess = pgTable("user_access", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  allInstances: boolean("all_instances").notNull().default(false),
+})
+
+export const userInstances = pgTable(
+  "user_instances",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => instances.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.instanceId] }), index("user_instances_instance_idx").on(t.instanceId)],
+)
+
+export const userTelegram = pgTable("user_telegram", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  telegramUserId: bigint("telegram_user_id", { mode: "number" }).notNull().unique(),
+  telegramName: text("telegram_name"),
+  linkedAt: created(),
+})
+
+export const telegramLinkCodes = pgTable("telegram_link_codes", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  codeHash: text("code_hash").notNull().unique(),
+  expiresAt: ts("expires_at").notNull(),
+  telegramUserId: bigint("telegram_user_id", { mode: "number" }),
+  telegramName: text("telegram_name"),
+})
 
 export type ProblemStatus = "open" | "resolved" | "muted"
 

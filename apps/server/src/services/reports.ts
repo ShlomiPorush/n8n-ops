@@ -7,6 +7,7 @@ import { emailAccount, noEncryption } from "./draft-tests.ts"
 import { type Email, formatDate, panel, plural, render, stats, type Tone, table, tag } from "./email-layout.ts"
 import { activeOnly, can, compareVersions, latestN8nVersion } from "./instances.ts"
 import { openProblemCount, openProblemsByInstance } from "./problem-view.ts"
+import { everything } from "./reach.ts"
 import { telegramPlainText } from "./telegram.ts"
 
 const n = (value: number) => value.toLocaleString("en-US")
@@ -175,8 +176,8 @@ export async function buildReport(
   const since = new Date(when.getTime() - periodMs[period])
   const allInstances = await ctx.db.select().from(instances).where(activeOnly)
   const name = new Map(allInstances.map((i) => [i.id, i.name]))
-  const open = await openProblemsByInstance(ctx, when)
-  const totalOpen = await openProblemCount(ctx, { before: when })
+  const open = await openProblemsByInstance(ctx, everything, when)
+  const totalOpen = await openProblemCount(ctx, { before: when, reach: everything })
   const top = await ctx.db
     .select({ workflow: affectedWorkflows.workflowName, instanceId: affectedWorkflows.instanceId, n: count() })
     .from(failures)
@@ -220,11 +221,12 @@ export async function buildReport(
   })
 }
 
-export async function sendEmail(ctx: Ctx, report: Report, draft: Record<string, unknown> = {}) {
+export async function sendEmail(ctx: Ctx, report: Report, draft: Record<string, unknown> = {}, to?: string[]) {
   const { smtpAllowUnencrypted: _, ...screen } = draft
   const typed = ctx.settings.fromEnv().smtpAllowUnencrypted === undefined ? draft : screen
-  const account = emailAccount(await ctx.settings.get("email"), typed, (enc) => ctx.secrets.decrypt(enc))
-  const { from, recipients, ...server } = account
+  const account = emailAccount(await ctx.settings.get("email"), typed, (enc) => ctx.secrets.decrypt(enc), !to)
+  const { from, recipients: configured, ...server } = account
+  const recipients = to ?? configured
   const transport = nodemailer.createTransport(server)
   try {
     await transport.sendMail(mailOptions(report, from, recipients))

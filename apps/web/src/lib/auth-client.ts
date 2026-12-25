@@ -15,7 +15,7 @@ export const authClient = createAuthClient({
   },
 })
 
-type AuthError = { message?: string; status?: number } | null | undefined
+type AuthError = { message?: string; status?: number; code?: string } | null | undefined
 
 export function authErrorText(error: AuthError): string {
   if (!error) return "Something went wrong."
@@ -26,6 +26,7 @@ export function authErrorText(error: AuthError): string {
 
 export function signInErrorText(error: AuthError): string {
   if (error?.status === 401) return "Invalid username or password."
+  if (error?.code === "BANNED_USER") return "This account is disabled. Ask an admin to enable it."
   if (error?.status && error.status >= 500) return "Could not sign in. Try again in a moment."
   return authErrorText(error)
 }

@@ -17,6 +17,7 @@ type ConnectRequest = {
   redirect: { host: string; loopback: boolean } | null
   resource: "mcp" | "rest"
   asked: ("ops:read" | "ops:access")[]
+  mayAllowAccess: boolean
   idleDays: number
 }
 
@@ -52,7 +53,7 @@ export function ConnectApprovePage() {
     try {
       const { redirectTo } = await call<{ redirectTo: string }>(uid, "decision", {
         approve,
-        scopes: ["ops:read", ...(approve && access ? ["ops:access"] : [])],
+        scopes: ["ops:read", ...(approve && access && request.data?.mayAllowAccess ? ["ops:access"] : [])],
       })
       setState(approve ? "approved" : "denied")
       window.location.assign(redirectTo)
@@ -149,7 +150,13 @@ export function ConnectApprovePage() {
                 </FieldDescription>
               </FieldContent>
             </Field>
-            {r.asked.includes("ops:access") && (
+            {r.asked.includes("ops:access") && !r.mayAllowAccess && (
+              <p className="text-small text-muted-foreground">
+                The agent also asked to request access to n8n instances. Your role does not allow it, so it can only
+                read.
+              </p>
+            )}
+            {r.asked.includes("ops:access") && r.mayAllowAccess && (
               <Field orientation="horizontal">
                 <Checkbox id="connect-access" checked={access} onCheckedChange={(v) => setAccess(v === true)} />
                 <FieldContent>

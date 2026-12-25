@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessCalls, accessRequests, apiTokens, instances } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -56,7 +57,7 @@ const UNANSWERED = "unanswered"
 const HELD = "held"
 let held: { arrived: () => void; answer: Promise<void> } | null = null
 const ELSEWHERE = "/api/v1/variables/elsewhere"
-const who = { by: "shlomi", via: "web" as const }
+const who = { by: "shlomi", via: "web" as const, acting: null }
 const received: { method: string; url: string; key: string; body: string }[] = []
 
 beforeAll(async () => {
@@ -140,6 +141,7 @@ async function access(names: string[]) {
   const [token] = await ctx.db
     .insert(apiTokens)
     .values({
+      userId: await tokenOwner(ctx.db),
       name: `proxy-bot-${seq}`,
       kind: "rest",
       prefix: "nops_r",
@@ -148,11 +150,16 @@ async function access(names: string[]) {
     })
     .returning()
   if (!token) throw new Error("no token")
-  const made = await requestAccess(ctx, token.id, {
-    reason: "Update a variable",
-    minutes: 30,
-    instances: names.map((instance) => ({ instance, scopes: SCOPES })),
-  })
+  const made = await requestAccess(
+    ctx,
+    token.id,
+    {
+      reason: "Update a variable",
+      minutes: 30,
+      instances: names.map((instance) => ({ instance, scopes: SCOPES })),
+    },
+    null,
+  )
   await approveAccess(ctx, made.id, who, { revision: 0 })
   const got = await collectAccess(ctx, token.id, made.id, "https://ops.example.com")
   if (!("key" in got) || !got.key) throw new Error("no key")
@@ -485,7 +492,7 @@ describe("the calls of an access", () => {
     for (let i = 0; i < 520; i++) expect((await send(instance.name, key, "GET", `/nothing/${i}`)).status).toBe(403)
     for (let i = 0; i < 20; i++) expect((await send(instance.name, key, "GET", "/variables")).status).toBe(200)
 
-    const detail = await getAccess(ctx, requestId)
+    const detail = await getAccess(ctx, requestId, { userId: "", act: null })
     expect(detail).toMatchObject({ callCount: 541, refusedCount: 520 })
     expect(detail?.calls).toHaveLength(501)
     expect(detail?.calls.at(-1)).toMatchObject({ method: "PUT", path: "/variables/kept", status: 200 })
@@ -516,7 +523,7 @@ describe("the calls of an access", () => {
     expect(await callsOf(requestId)).toEqual([
       expect.objectContaining({ method: "PUT", status: null, refused: null, change: true }),
     ])
-    expect(await getAccess(ctx, requestId)).toMatchObject({ callCount: 1, refusedCount: 0 })
+    expect(await getAccess(ctx, requestId, { userId: "", act: null })).toMatchObject({ callCount: 1, refusedCount: 0 })
   })
 
   it("keep a change n8n made when its answer cannot be recorded", async () => {
@@ -554,7 +561,7 @@ describe("the calls of an access", () => {
       sql`select count(*)::int as n from access_calls where request_id = ${requestId} and method = 'PUT' and refused is null`,
     )
     expect(made?.n).toBe(1000)
-    expect(await getAccess(ctx, requestId)).toMatchObject({ callCount: 2, refusedCount: 1 })
+    expect(await getAccess(ctx, requestId, { userId: "", act: null })).toMatchObject({ callCount: 2, refusedCount: 1 })
   })
 
   it("list every change of an access that made more than the most before the limit, and refuse another", async () => {
@@ -565,7 +572,7 @@ describe("the calls of an access", () => {
     const variable = named("over")
     expect((await send(instance.name, key, "PUT", `/variables/${variable}`)).status).toBe(403)
     expect(sentTo([variable])).toEqual([])
-    const detail = await getAccess(ctx, requestId)
+    const detail = await getAccess(ctx, requestId, { userId: "", act: null })
     expect(detail?.calls.filter((c) => c.change)).toHaveLength(1005)
     expect(detail?.calls[0]).toMatchObject({ method: "PUT", status: 403, change: false })
   })
@@ -583,7 +590,7 @@ describe("the calls of an access", () => {
     expect(await callsOf(requestId)).toEqual([
       expect.objectContaining({ method: "PUT", status: 401, refused: expect.any(String), change: false }),
     ])
-    expect(await getAccess(ctx, requestId)).toMatchObject({ callCount: 1, refusedCount: 1 })
+    expect(await getAccess(ctx, requestId, { userId: "", act: null })).toMatchObject({ callCount: 1, refusedCount: 1 })
   })
 
   it("refuse a change while its instance's calls are being set to no instance, holding rows in another order", async () => {
@@ -629,7 +636,7 @@ describe("the calls of an access", () => {
       change: false,
     })
     expect(calls.find((c) => c.id === oldest?.id)).toBeUndefined()
-    expect(await getAccess(ctx, requestId)).toMatchObject({ callCount: 1, refusedCount: 1 })
+    expect(await getAccess(ctx, requestId, { userId: "", act: null })).toMatchObject({ callCount: 1, refusedCount: 1 })
   })
 
   it("refuse a change when its instance is closed to agents while it waits", async () => {

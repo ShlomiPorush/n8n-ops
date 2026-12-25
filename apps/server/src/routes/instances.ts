@@ -9,6 +9,7 @@ import {
 } from "@n8n-ops/shared"
 import { asc, desc, eq, inArray } from "drizzle-orm"
 import { type Context, Hono } from "hono"
+import { createMiddleware } from "hono/factory"
 import { z } from "zod"
 import { type Ctx, changed } from "../context.ts"
 import {
@@ -22,6 +23,7 @@ import {
 import { requireUser } from "../http/middleware.ts"
 import { actorName, type Env } from "../http/types.ts"
 import { instanceOverridesSchema } from "../lib/settings.ts"
+import { N8nError } from "../n8n/client.ts"
 import { policyScopes } from "../services/access.ts"
 import { canReach } from "../services/backups.ts"
 import { currentHealth, healthNow } from "../services/collection.ts"
@@ -39,6 +41,7 @@ import {
   effectiveScopes,
   type Instance,
   isActive,
+  keyFailure,
   latestN8nVersion,
   mainTarget,
   metricsUrlOf,
@@ -49,6 +52,7 @@ import {
 import { openProblemCount, openProblemsByInstance } from "../services/problem-view.ts"
 import { deleteInstance, pollInstance } from "../services/problems.ts"
 import { currentDetail, instanceProxyFix } from "../services/proxy-fix.ts"
+import { inReach, reaches } from "../services/reach.ts"
 import {
   activate,
   checkApi,
@@ -183,6 +187,12 @@ const ID = "/:id{[0-9a-fA-F-]{36}}"
 export function instanceRoutes(ctx: Ctx) {
   const app = new Hono<Env>()
   app.use("*", requireUser(ctx))
+  const onlyReachable = createMiddleware<Env>(async (c, next) => {
+    if (!reaches(c.get("reach"), c.req.param("id"))) return c.json({ error: "not_found" }, 404)
+    await next()
+  })
+  app.use(ID, onlyReachable)
+  app.use(`${ID}/*`, onlyReachable)
 
   const lastBackup = async (id: string) => {
     const [run] = await ctx.db
@@ -195,8 +205,9 @@ export function instanceRoutes(ctx: Ctx) {
   }
 
   app.get("/", async (c) => {
-    const rows = await ctx.db.select().from(instances).orderBy(asc(instances.name))
-    const open = await openProblemsByInstance(ctx)
+    const reach = c.get("reach")
+    const rows = await ctx.db.select().from(instances).where(inReach(instances.id, reach)).orderBy(asc(instances.name))
+    const open = await openProblemsByInstance(ctx, reach)
     const lastBackups = await Promise.all(rows.map((r) => lastBackup(r.id)))
     const assigned = await ctx.db.select().from(workers)
     const now = await currentHealth(ctx, rows)
@@ -250,7 +261,7 @@ export function instanceRoutes(ctx: Ctx) {
       .from(instances)
       .where(eq(instances.id, c.req.param("id")))
     if (!row) return c.json({ error: "not_found" }, 404)
-    const open = { n: await openProblemCount(ctx, { instanceId: row.id }) }
+    const open = { n: await openProblemCount(ctx, { instanceId: row.id, reach: c.get("reach") }) }
     const worker = row.workerId
       ? (await ctx.db.select().from(workers).where(eq(workers.id, row.workerId)))[0]
       : undefined
@@ -259,12 +270,14 @@ export function instanceRoutes(ctx: Ctx) {
       .from(workflows)
       .where(eq(workflows.instanceId, row.id))
     const effectiveSettings = await ctx.settings.forInstance(row.overrides)
+    const actor = c.get("actor")
+    const admin = actor.kind === "user" && actor.role === "admin"
     return c.json({
       ...instanceView(row, { openProblems: open?.n ?? 0, hasWorker: Boolean(worker && !worker.revokedAt) }),
       ...healthNow(row, worker, effectiveSettings.healthIntervalSec),
       worker: workerSummary(worker),
       lastBackup: await lastBackup(row.id),
-      proxyFix: await instanceProxyFix(ctx, row, worker),
+      proxyFix: admin ? await instanceProxyFix(ctx, row, worker) : null,
       composeNeedsUpdate: Boolean(row.composeProject && worker && !worker.revokedAt && !canReach(worker, row)),
       resolvedContainer: row.composeProject ? (currentDetail(row)?.resolvedContainer ?? null) : null,
       workflowCounts: {
@@ -388,10 +401,18 @@ export function instanceRoutes(ctx: Ctx) {
     if (!row) return c.json({ error: "not_found" }, 404)
     if (!isActive(row))
       return c.json({ error: "setup_incomplete", message: `Finish the setup of ${row.name} first.` }, 409)
-    const fresh = (await refreshInstanceMeta(ctx, row)) ?? row
+    let fresh = row
+    let key: { error: string } | null = null
+    try {
+      fresh = (await refreshInstanceMeta(ctx, row)) ?? row
+    } catch (error) {
+      if (!(error instanceof N8nError)) throw error
+      key = { error: keyFailure(row.baseUrl, error) }
+    }
     const skipped: string[] = []
     if (!can(fresh, "health")) skipped.push("Health is not chosen, so it was not checked.")
     else if (fresh.collection === "direct") await checkDirect(ctx, fresh.id)
+    if (key) return c.json({ ok: true, key, poll: null, map: null, skipped })
     if (!can(fresh, "monitor")) skipped.push("Monitoring is not chosen, so failures were not read.")
     else if (unsupportedVersion(fresh)) skipped.push(`Failures were not read: ${unsupportedVersionText}`)
     const poll =
@@ -404,7 +425,7 @@ export function instanceRoutes(ctx: Ctx) {
       can(fresh, "map") && !unsupportedVersion(fresh)
         ? await syncWorkflows(ctx, fresh).catch((e: Error) => ({ error: e.message }))
         : null
-    return c.json({ ok: true, poll, map, skipped })
+    return c.json({ ok: true, key, poll, map, skipped })
   })
 
   const load = async (id: string) => {

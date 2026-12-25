@@ -66,6 +66,7 @@ const allScopes = ["execution:list", "execution:read", "workflow:list", "workflo
 const n8n = {
   version: "2.20.0" as string | null,
   discover: true,
+  starting: false,
   scopes: allScopes,
   healthy: true,
   failFrom: 0,
@@ -92,7 +93,7 @@ beforeAll(async () => {
       auth: {
         api: {
           getSession: async () => ({
-            user: { id: "u1", name: "operator", username: "operator", twoFactorEnabled: true },
+            user: { id: "u1", name: "operator", username: "operator", role: "admin", twoFactorEnabled: true },
             session: { id: "s1" },
           }),
         },
@@ -121,7 +122,11 @@ beforeAll(async () => {
       n8n.calls += 1
       if (n8n.hold) await n8n.hold
       if (n8n.failFrom && n8n.calls >= n8n.failFrom) return send(500, { message: "unavailable" })
-      if (!n8n.discover) return send(404)
+      if (n8n.starting) {
+        res.writeHead(404, { "content-type": "text/html" })
+        return res.end("<!DOCTYPE html><pre>Cannot GET /api/v1/discover</pre>")
+      }
+      if (!n8n.discover) return send(404, { message: "not found" })
       if (req.headers["x-n8n-api-key"] !== KEY) return send(401, { message: "unauthorized" })
       return send(200, { data: { scopes: n8n.scopes } })
     }
@@ -160,6 +165,7 @@ const reset = () =>
   Object.assign(n8n, {
     version: "2.20.0",
     discover: true,
+    starting: false,
     scopes: allScopes,
     healthy: true,
     failFrom: 0,
@@ -861,16 +867,51 @@ describe("PATCH /instances/:id", () => {
 })
 
 describe("POST /instances/:id/refresh", () => {
-  const refresh = async (id: string) => {
-    const res = await new Hono<Env>()
+  const request = (id: string) =>
+    new Hono<Env>()
       .route("/api/instances", instanceRoutes(ctx))
       .request(`http://ops.example.com/api/instances/${id}/refresh`, {
         method: "POST",
         headers: { origin: "http://ops.example.com" },
       })
+  const refresh = async (id: string) => {
+    const res = await request(id)
     expect(res.status).toBe(200)
-    return (await res.json()) as { map: unknown; skipped: string[] }
+    return (await res.json()) as { key: unknown; poll: unknown; map: unknown; skipped: string[] }
   }
+
+  it("checks the health and says why when n8n does not answer the key check", async () => {
+    reset()
+    const row = await instance({
+      chosenCapabilities: ["health", "monitor", "map"],
+      apiKeyEnc: ctx.secrets.encrypt(KEY),
+      scopes: allScopes,
+      scopesCheckedAt: new Date(),
+    })
+    n8n.healthy = false
+    n8n.failFrom = 1
+    const body = await refresh(row.id)
+    expect(body.key).toEqual({ error: `Cannot reach n8n at ${baseUrl}: n8n answered 500 for GET /discover` })
+    expect(body).toMatchObject({ poll: null, map: null })
+    expect(n8n.workflowReads).toBe(0)
+    expect(await read(row.id)).toMatchObject({ health: "down", scopes: allScopes })
+  })
+
+  it("says that n8n refused the API key", async () => {
+    reset()
+    const row = await instance({
+      chosenCapabilities: ["health"],
+      apiKeyEnc: ctx.secrets.encrypt(randomBytes(24).toString("hex")),
+    })
+    expect((await refresh(row.id)).key).toEqual({ error: "n8n refused the API key." })
+    expect((await read(row.id)).health).toBe("ok")
+  })
+
+  it("does not blame n8n for a failure of its own, such as a stored key it cannot open", async () => {
+    reset()
+    const row = await instance({ chosenCapabilities: ["health"], apiKeyEnc: "unreadable" })
+    expect((await request(row.id)).status).toBe(500)
+  })
 
   it("syncs the workflows too, where the map is chosen", async () => {
     reset()
@@ -910,6 +951,20 @@ describe("the n8n version", () => {
     const fresh = await refreshInstanceMeta(ctx, row)
     expect(fresh?.version).toBe("2.20.0")
     expect(unsupportedVersion(await read(row.id))).toBe(false)
+  })
+
+  it("stays supported, with the key's scopes, when a check meets n8n while it starts", async () => {
+    reset()
+    const row = await instance({
+      apiKeyEnc: ctx.secrets.encrypt(KEY),
+      scopes: allScopes,
+      scopesCheckedAt: new Date(),
+    })
+    n8n.starting = true
+    await expect(refreshInstanceMeta(ctx, row)).rejects.toMatchObject({ status: 404 })
+    const after = await read(row.id)
+    expect(after.scopes).toEqual(allScopes)
+    expect(unsupportedVersion(after)).toBe(false)
   })
 })
 

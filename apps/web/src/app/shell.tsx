@@ -18,7 +18,7 @@ import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useNavigatio
 import { AttentionBell } from "@/app/attention-bell"
 import { ChromeContext } from "@/app/chrome"
 import { DesignSync } from "@/app/design-sync"
-import { groups, isActive, type NavItem, operate, pageGroups, pageOf } from "@/app/nav"
+import { groupsFor, isActive, type NavItem, operate, pageGroupsFor, pageOf } from "@/app/nav"
 import { GlobalSearch, PhoneSearch, type SearchPage } from "@/app/search"
 import { SessionGuard } from "@/app/session-guard"
 import { settingsGroups } from "@/app/settings-sections"
@@ -41,6 +41,7 @@ import { ApiError, useApi } from "@/lib/api"
 import { authClient } from "@/lib/auth-client"
 import { SCROLL_RESTORE_MS } from "@/lib/behavior"
 import { useLiveUpdates } from "@/lib/live"
+import { useMe, useRights } from "@/lib/me"
 import { n, plural } from "@/lib/numbers"
 import { useNavigateFromOverlay, useOverlayHistory } from "@/lib/overlay-history"
 import { type Area, placeSpot, readSpot, type ScrollSpot, shownEntry } from "@/lib/scroll-spot"
@@ -50,9 +51,9 @@ import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
 
 const tabs = operate.slice(0, 4)
-const searchPages: SearchPage[] = pageGroups.flatMap((g) =>
-  g.items.map((i) => ({ to: i.to, label: i.label, group: g.label })),
-)
+const pagesOf = (shown: ReturnType<typeof pageGroupsFor>): SearchPage[] =>
+  shown.flatMap((g) => g.items.map((i) => ({ to: i.to, label: i.label, group: g.label })))
+const useSearchPages = () => pagesOf(pageGroupsFor(useRights()))
 
 type Summary = {
   openProblems: number
@@ -60,10 +61,9 @@ type Summary = {
   workers: { online: number; total: number }
   version: string
 }
-type Me = { twoFactor: boolean }
 
 export function RequireAuth() {
-  const me = useApi<Me>("/setup/checklist")
+  const me = useMe()
   const { pathname, search } = useLocation()
   useEffect(() => {
     if (me.data) sessionStarted()
@@ -161,6 +161,7 @@ function TopBar({
   const page = pageOf(pathname)
   const atRoot = page && (pathname === page.item.to || pathname === `${page.item.to}/`)
   const [searching, setSearching] = useState(false)
+  const searchPages = useSearchPages()
   return (
     <header className="hidden h-bar border-b border-line bg-bg md:col-span-2 md:col-start-1 md:row-start-1 md:grid md:grid-cols-subgrid regular:h-16 regular:border-b-0 regular:bg-transparent">
       <div className="flex h-full min-w-0 items-center justify-center gap-2.5 border-e border-line bg-side side:justify-start side:ps-[18px] side:pe-2.5 regular:border-e-0 regular:bg-transparent">
@@ -329,6 +330,8 @@ function SectionsFlyout({ children, label }: { children: React.ReactElement<Reac
 function SideNav({ nav }: { nav: ReturnType<typeof useNavFolded> }) {
   const { pathname } = useLocation()
   const counts = useCounts()
+  const rights = useRights()
+  const { admin } = rights
   const workers = counts.summary?.workers
   return (
     <nav
@@ -337,12 +340,14 @@ function SideNav({ nav }: { nav: ReturnType<typeof useNavFolded> }) {
     >
       <NavToggle {...nav} className="mb-2 hidden compact:folded:inline-flex" />
 
-      <WorkersStatus
-        workers={workers}
-        className="mx-1 mb-3 hidden bg-fill py-2.5 compact:side:flex [@media(hover:hover)]:hover:bg-accent"
-      />
+      {admin && (
+        <WorkersStatus
+          workers={workers}
+          className="mx-1 mb-3 hidden bg-fill py-2.5 compact:side:flex [@media(hover:hover)]:hover:bg-accent"
+        />
+      )}
 
-      {groups.map((g) => (
+      {groupsFor(rights).map((g) => (
         <div key={g.label} className="flex flex-col items-center gap-0.5 side:items-stretch">
           <div className="hidden px-3 pt-2.5 pb-1 text-meta font-semibold text-muted-foreground side:block">
             {g.label}
@@ -410,11 +415,18 @@ function SideNav({ nav }: { nav: ReturnType<typeof useNavFolded> }) {
         </div>
       ))}
 
-      <WorkersStatus
-        workers={workers}
-        className="mx-1 mt-3.5 hidden py-2 regular:side:mt-auto regular:side:flex [@media(hover:hover)]:hover:bg-accent"
-      />
-      <div className="mt-auto flex flex-col items-center gap-1 pt-3.5 side:flex-row side:px-1 regular:side:mt-0 regular:side:pt-1">
+      {admin && (
+        <WorkersStatus
+          workers={workers}
+          className="mx-1 mt-3.5 hidden py-2 regular:side:mt-auto regular:side:flex [@media(hover:hover)]:hover:bg-accent"
+        />
+      )}
+      <div
+        className={cn(
+          "mt-auto flex flex-col items-center gap-1 pt-3.5 side:flex-row side:px-1",
+          admin && "regular:side:mt-0 regular:side:pt-1",
+        )}
+      >
         <UserMenu />
         <ThemeButton />
       </div>
@@ -553,6 +565,7 @@ function UserMenu({ compact }: { compact?: boolean }) {
 
 function PhoneTopBar() {
   const { pathname } = useLocation()
+  const searchPages = useSearchPages()
   return (
     <header
       data-slot="phone-top-bar"
@@ -577,6 +590,7 @@ function PhoneTopBar() {
 function TabBar() {
   const { pathname } = useLocation()
   const counts = useCounts()
+  const groups = groupsFor(useRights())
   const [more, setMore] = useState(false)
   useOverlayHistory(more, () => setMore(false))
   const navigateFromSheet = useNavigateFromOverlay()

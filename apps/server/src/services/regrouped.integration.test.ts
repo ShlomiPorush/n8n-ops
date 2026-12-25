@@ -22,6 +22,7 @@ import {
   splitAffectedWorkflow,
   undoProblemAction,
 } from "./problems.ts"
+import { everything } from "./reach.ts"
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
@@ -102,7 +103,7 @@ async function regrouped(to: { problemId: string }[], mergedInto: string | null 
   return p.id
 }
 
-const titles = async (id: string) => (await regroupedView(ctx, id))?.problems.map((p) => p.title).sort()
+const titles = async (id: string) => (await regroupedView(ctx, everything, id))?.problems.map((p) => p.title).sort()
 
 describe("a link to a regrouped Problem or workflow", () => {
   it("lists where the workflows of an old Problem went, also after one of those was merged", async () => {
@@ -112,10 +113,10 @@ describe("a link to a regrouped Problem or workflow", () => {
     expect(await titles(old)).toEqual([domain.title, ticket.title])
     expect(await resolveProblemId(database.db, old)).toEqual({ problemId: old, affectedWorkflowId: null })
 
-    await mergeProblems(ctx, ticket.problemId, domain.problemId)
+    await mergeProblems(ctx, ticket.problemId, domain.problemId, { reach: everything })
     expect(await titles(old)).toEqual([domain.title])
-    expect(await regroupedView(ctx, domain.problemId)).toBeNull()
-    expect(await regroupedView(ctx, ticket.problemId)).toBeNull()
+    expect(await regroupedView(ctx, everything, domain.problemId)).toBeNull()
+    expect(await regroupedView(ctx, everything, ticket.problemId)).toBeNull()
   })
 
   it("lists every row a split workflow went to, whether it kept its id or joined another row", async () => {
@@ -141,7 +142,7 @@ describe("a link to a regrouped Problem or workflow", () => {
       problemId: row.problemId,
       affectedWorkflowId: row.rowId,
     })
-    expect(await regroupedView(ctx, combined)).toBeNull()
+    expect(await regroupedView(ctx, everything, combined)).toBeNull()
 
     const into = await regrouped([row])
     const merged = await regrouped([], into)
@@ -153,15 +154,20 @@ describe("a regrouped Problem", () => {
   it("takes no action, Split or Undo, and no Merge in either direction", async () => {
     const live = await current("HTTP 400 · Still here")
     const old = await regrouped([live])
-    expect(await applyProblemAction(ctx, old, "resolve")).toBeNull()
-    expect(await applyProblemAction(ctx, old, "resolve", { fromMessage: true })).toBeNull()
-    expect(await splitAffectedWorkflow(ctx, old, live.rowId)).toBeNull()
-    expect(await undoProblemAction(ctx, old, crypto.randomUUID())).toEqual({ ok: false, error: "receipt_not_found" })
+    expect(await applyProblemAction(ctx, old, "resolve", { reach: everything })).toBeNull()
+    expect(await applyProblemAction(ctx, old, "resolve", { reach: everything, fromMessage: true })).toBeNull()
+    expect(await splitAffectedWorkflow(ctx, old, live.rowId, { reach: everything })).toBeNull()
+    expect(await undoProblemAction(ctx, old, crypto.randomUUID(), { reach: everything })).toEqual({
+      ok: false,
+      error: "receipt_not_found",
+    })
     expect(await database.db.select().from(problemReceipts)).toEqual([])
 
-    await expect(mergeProblems(ctx, live.problemId, old)).rejects.toThrow("problem not found")
-    await expect(mergeProblems(ctx, old, live.problemId)).rejects.toThrow("problem not found")
-    const listed = (await problemRowsPage(ctx, { status: "open" })).items.find((r) => r.id === live.rowId)
+    await expect(mergeProblems(ctx, live.problemId, old, { reach: everything })).rejects.toThrow("problem not found")
+    await expect(mergeProblems(ctx, old, live.problemId, { reach: everything })).rejects.toThrow("problem not found")
+    const listed = (await problemRowsPage(ctx, { reach: everything, status: "open" })).items.find(
+      (r) => r.id === live.rowId,
+    )
     expect(listed).toMatchObject({ problemId: live.problemId, mergedByHand: false })
   })
 })

@@ -253,6 +253,27 @@
       "when": 1794765761660,
       "tag": "0035_access_call_bounds",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797160970644,
+      "tag": "0036_users_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797218919071,
+      "tag": "0037_user_instances",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797218979071,
+      "tag": "0038_access_approvers",
+      "breakpoints": true
     }
   ]
 }

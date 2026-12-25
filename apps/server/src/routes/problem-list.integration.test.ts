@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { affectedWorkflows, apiTokens, failures, instances, problems } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -20,7 +21,10 @@ import {
   titleSql,
 } from "../services/problem-view.ts"
 import { endMutes } from "../services/problems.ts"
+import { everything as anyInstance } from "../services/reach.ts"
 import { restRoutes } from "./agent.ts"
+
+const ALL_INSTANCES = { admin: true, reach: anyInstance }
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
@@ -120,8 +124,10 @@ afterAll(async () => {
 
 const OPEN = PLAIN + 9
 
-const listProblems = async (options: ProblemFilter & { limit?: number }) => (await problemPage(ctx, options)).items
-const listRows = async (options: Parameters<typeof problemRowsPage>[1]) => (await problemRowsPage(ctx, options)).items
+const listProblems = async (options: ProblemFilter & { limit?: number }) =>
+  (await problemPage(ctx, { ...options, reach: anyInstance })).items
+const listRows = async (options: Omit<Parameters<typeof problemRowsPage>[1], "reach">) =>
+  (await problemRowsPage(ctx, { ...options, reach: anyInstance })).items
 const workflowOf = (p: { affectedWorkflows: { workflowName: string }[] } | undefined) =>
   p?.affectedWorkflows[0]?.workflowName
 
@@ -199,11 +205,11 @@ describe("the Problems list", () => {
     ]
     for (const filter of filters) {
       const all = await everything(filter)
-      const page = await problemPage(ctx, filter)
+      const page = await problemPage(ctx, { ...filter, reach: anyInstance })
       expect(page.total).toBe(all.length)
       expect(page.items).toEqual(all.slice(0, 200))
     }
-    const total = async (filter: ProblemFilter) => (await problemPage(ctx, filter)).total
+    const total = async (filter: ProblemFilter) => (await problemPage(ctx, { ...filter, reach: anyInstance })).total
     expect(await total({ status: "open" })).toBe(OPEN)
     expect(await total({ status: "all" })).toBe(OPEN + 2)
     expect(await total({ status: "open", instanceId: ids.beta })).toBe(1)
@@ -229,23 +235,27 @@ describe("the Problems list", () => {
   })
 
   it("lists the agents' Problems most recently seen first, each with the workflows it hit", async () => {
-    const rows = await agentProblems(ctx, {})
+    const rows = await agentProblems(ctx, ALL_INSTANCES, {})
     expect(Array.isArray(rows)).toBe(true)
     expect(rows).toHaveLength(50)
     expect(workflowOf(rows[0])).toBe("Workflow 1")
     expect(rows[0]).toMatchObject({ workflows: 1, affectedTotal: 1, instances: ["alpha-n8n"] })
     expect(rows[0]).not.toHaveProperty("workflowName")
     expect(rows.map((r) => r.id)).not.toContain(ids.regression)
-    const filtered = await agentProblems(ctx, { instance: "Beta-n8n", status: "muted" })
+    const filtered = await agentProblems(ctx, ALL_INSTANCES, { instance: "Beta-n8n", status: "muted" })
     expect(filtered.map((r) => r.id)).toEqual([ids.muted])
-    expect(await agentProblems(ctx, { instance: "no such instance" })).toEqual([])
+    expect(await agentProblems(ctx, ALL_INSTANCES, { instance: "no such instance" })).toEqual([])
   })
 
   it("answers the agents' REST call with `{ data: [...] }`, a bare list and no total", async () => {
     const token = `n8nops_rest_${randomBytes(16).toString("hex")}`
-    await database.db
-      .insert(apiTokens)
-      .values({ name: "list test", kind: "rest", prefix: token.slice(0, 12), tokenHash: sha256(token) })
+    await database.db.insert(apiTokens).values({
+      userId: await tokenOwner(database.db),
+      name: "list test",
+      kind: "rest",
+      prefix: token.slice(0, 12),
+      tokenHash: sha256(token),
+    })
     const res = await restRoutes(ctx).request("/problems?status=open&limit=3", {
       headers: { authorization: `Bearer ${token}` },
     })
@@ -336,30 +346,30 @@ describe("a Problem that hit several workflows", () => {
 
   it("is read by its own id, an Affected workflow's (then chosen) or a merged Problem's", async () => {
     const pid = multi[0]?.problemId ?? ""
-    const detail = await problemDetail(ctx, pid)
+    const detail = await problemDetail(ctx, anyInstance, pid)
     expect(detail?.selected).toMatchObject({ id: multi[0]?.id, nodeInput: [{ a: 1 }] })
     expect(detail?.affectedWorkflows).toHaveLength(3)
-    const byRow = await problemDetail(ctx, multi[1]?.id ?? "")
+    const byRow = await problemDetail(ctx, anyInstance, multi[1]?.id ?? "")
     expect(byRow).toMatchObject({ id: pid, selected: { id: multi[1]?.id, instanceName: "alpha-n8n" } })
     const [alias] = await database.db.insert(problems).values({ errorMessage: "old", mergedInto: pid }).returning()
-    expect((await problemDetail(ctx, alias?.id ?? ""))?.id).toBe(pid)
-    expect(await problemDetail(ctx, pid, (await row(gamma)).id)).toBeNull()
+    expect((await problemDetail(ctx, anyInstance, alias?.id ?? ""))?.id).toBe(pid)
+    expect(await problemDetail(ctx, anyInstance, pid, (await row(gamma)).id)).toBeNull()
   })
 
   it("gives agents the execution of the workflow an old id names, else the latest of the whole Problem", async () => {
     const pid = multi[0]?.problemId ?? ""
-    expect(await agentFailure(ctx, multi[1]?.id ?? "")).toMatchObject({
+    expect(await agentFailure(ctx, ALL_INSTANCES, multi[1]?.id ?? "")).toMatchObject({
       executionId: "m-2",
       problemId: pid,
       affectedWorkflowId: multi[1]?.id,
       instanceName: "alpha-n8n",
     })
-    expect(await agentFailure(ctx, pid, undefined, multi[0]?.id)).toMatchObject({ executionId: "m-1" })
-    expect((await agentFailure(ctx, pid))?.problemId).toBe(pid)
-    const m1 = await agentFailure(ctx, pid, undefined, multi[0]?.id)
-    expect(await agentFailure(ctx, pid, m1?.id, multi[1]?.id)).toBeNull()
-    expect(await agentFailure(ctx, multi[1]?.id ?? "", m1?.id)).toBeNull()
-    const chosen = await agentProblem(ctx, pid, multi[2]?.id)
+    expect(await agentFailure(ctx, ALL_INSTANCES, pid, undefined, multi[0]?.id)).toMatchObject({ executionId: "m-1" })
+    expect((await agentFailure(ctx, ALL_INSTANCES, pid))?.problemId).toBe(pid)
+    const m1 = await agentFailure(ctx, ALL_INSTANCES, pid, undefined, multi[0]?.id)
+    expect(await agentFailure(ctx, ALL_INSTANCES, pid, m1?.id, multi[1]?.id)).toBeNull()
+    expect(await agentFailure(ctx, ALL_INSTANCES, multi[1]?.id ?? "", m1?.id)).toBeNull()
+    const chosen = await agentProblem(ctx, ALL_INSTANCES, pid, multi[2]?.id)
     expect(chosen && "selected" in chosen ? chosen.selected.nodeName : null).toBe("HTTP 2")
   })
 })
@@ -390,7 +400,7 @@ describe("the Problems list as rows", () => {
     )
 
     await endMutes(ctx)
-    const all = await problemRowsPage(ctx, { status: "all", instanceId: own.id })
+    const all = await problemRowsPage(ctx, { reach: anyInstance, status: "all", instanceId: own.id })
     expect(all.items.map((r) => [r.workflowName, r.section])).toEqual([
       ["Runner one", "instance"],
       ["Failing one", "now"],
@@ -409,37 +419,56 @@ describe("the Problems list as rows", () => {
       state: "now",
     })
 
-    const open = await problemRowsPage(ctx, { status: "open", instanceId: own.id })
+    const open = await problemRowsPage(ctx, { reach: anyInstance, status: "open", instanceId: own.id })
     expect(open.items.map((r) => r.id)).not.toContain(muted.id)
     expect(open.items.map((r) => r.id)).not.toContain(resolved.id)
     expect(open.items.map((r) => r.id)).toContain(ended.id)
-    expect((await problemRowsPage(ctx, { status: "muted", instanceId: own.id })).items.map((r) => r.id)).toEqual([
-      muted.id,
-    ])
+    expect(
+      (await problemRowsPage(ctx, { reach: anyInstance, status: "muted", instanceId: own.id })).items.map((r) => r.id),
+    ).toEqual([muted.id])
 
     expect(all.sections).toEqual({ instance: 1, now: 3, quiet: 1, alerts: 1, muted: 1, resolved: 1 })
     const openCounts = { instance: 1, now: 3, quiet: 1, alerts: 1, muted: 0, resolved: 0 }
     expect(open.sections).toEqual(openCounts)
-    const cut = await problemRowsPage(ctx, { status: "open", instanceId: own.id, limit: 2 })
+    const cut = await problemRowsPage(ctx, { reach: anyInstance, status: "open", instanceId: own.id, limit: 2 })
     expect(cut.items).toHaveLength(2)
     expect(cut.sections).toEqual(openCounts)
-    const quiet = await problemRowsPage(ctx, { status: "open", instanceId: own.id, section: "quiet" })
+    const quiet = await problemRowsPage(ctx, {
+      reach: anyInstance,
+      status: "open",
+      instanceId: own.id,
+      section: "quiet",
+    })
     expect(quiet.items.map((r) => r.workflowName)).toEqual(["Quiet one"])
     expect(quiet.total).toBe(1)
     expect(quiet.sections).toEqual(openCounts)
-    const failing = await problemRowsPage(ctx, { status: "open", instanceId: own.id, section: "now" })
+    const failing = await problemRowsPage(ctx, {
+      reach: anyInstance,
+      status: "open",
+      instanceId: own.id,
+      section: "now",
+    })
     expect(failing.items.map((r) => r.workflowName)).toEqual(["Failing one", "Mute ended", "Peer one"])
-    expect((await problemRowsPage(ctx, { status: "open", instanceId: own.id, q: "Alert one" })).sections).toEqual({
+    expect(
+      (await problemRowsPage(ctx, { reach: anyInstance, status: "open", instanceId: own.id, q: "Alert one" })).sections,
+    ).toEqual({
       ...openCounts,
       instance: 0,
       now: 0,
       quiet: 0,
     })
 
-    const found = await problemRowsPage(ctx, { status: "all", instanceId: own.id, q: "Bad ticket", limit: 2 })
+    const found = await problemRowsPage(ctx, {
+      reach: anyInstance,
+      status: "all",
+      instanceId: own.id,
+      q: "Bad ticket",
+      limit: 2,
+    })
     expect(found.items).toHaveLength(2)
     expect(found.total).toBe(8)
     const byName = await problemRowsPage(ctx, {
+      reach: anyInstance,
       status: "all",
       instanceId: own.id,
       order: { sort: "workflow", order: "asc" },
@@ -482,7 +511,7 @@ describe("the Problems list as rows", () => {
     const { workflowId, workflowName, target, reason, kind } = zebra
     await row(own.id, { workflowId, workflowName, target, reason, kind, nodeName: "Second node" }, zebra.problemId)
     const page = (order?: { sort: "status" | "error"; order: "asc" | "desc" }) =>
-      problemRowsPage(ctx, { status: "all", instanceId: own.id, order })
+      problemRowsPage(ctx, { reach: anyInstance, status: "all", instanceId: own.id, order })
 
     await endMutes(ctx)
     const all = await page()
@@ -502,7 +531,7 @@ describe("the Problems list as rows", () => {
       .where(eq(affectedWorkflows.id, mango.id))
     const merged = await page()
     expect(merged.items.find((r) => r.id === mango.id)).toMatchObject({ problemTotal: 2, mergedByHand: true })
-    expect((await problemDetail(ctx, zebra.problemId))?.mergedByHand).toBe(true)
+    expect((await problemDetail(ctx, anyInstance, zebra.problemId))?.mergedByHand).toBe(true)
   })
 
   it("orders by Cause by the very title screens show", async () => {
@@ -522,6 +551,7 @@ describe("the Problems list as rows", () => {
     await row(own.id, { errorMessage: "Old error text" })
 
     const byCause = await problemRowsPage(ctx, {
+      reach: anyInstance,
       status: "all",
       instanceId: own.id,
       order: { sort: "error", order: "asc" },
@@ -580,7 +610,7 @@ describe("a Problem's detail", () => {
     const oldOne = await problemAt({ targetKey: null, target: null, reason: null })
     await problemAt({ targetKey: null, target: null, reason: null })
 
-    const detail = await problemDetail(ctx, here.problemId)
+    const detail = await problemDetail(ctx, anyInstance, here.problemId)
     expect(detail?.sameTarget).toEqual([
       expect.objectContaining({
         id: sibling.problemId,
@@ -593,8 +623,8 @@ describe("a Problem's detail", () => {
       }),
     ])
     expect(detail?.sameTargetTotal).toBe(1)
-    expect((await problemDetail(ctx, elsewhere.problemId))?.sameTarget).toEqual([])
-    expect((await problemDetail(ctx, oldOne.problemId))?.sameTarget).toEqual([])
+    expect((await problemDetail(ctx, anyInstance, elsewhere.problemId))?.sameTarget).toEqual([])
+    expect((await problemDetail(ctx, anyInstance, oldOne.problemId))?.sameTarget).toEqual([])
   })
 
   it("puts open Problems at the same target first, before the limit, and counts them all", async () => {
@@ -618,7 +648,7 @@ describe("a Problem's detail", () => {
       await at(`HTTP 500 · Resolved ${i}`, { status: "resolved", resolvedAt: ago(hour), lastSeen: ago(hour + i) })
     const open = await at("HTTP 500 · Still open", { lastSeen: ago(5 * day) })
 
-    const detail = await problemDetail(ctx, here)
+    const detail = await problemDetail(ctx, anyInstance, here)
     expect(detail?.sameTarget).toHaveLength(50)
     expect(detail?.sameTarget[0]?.id).toBe(open)
     expect(detail?.sameTargetTotal).toBe(52)
@@ -645,9 +675,9 @@ describe("a Problem's detail", () => {
       .insert(failures)
       .values([failure("latest", day, 2 * day), failure("oldest", 3 * day, hour), failure("middle", 2 * day, hour)])
 
-    const detail = await problemDetail(ctx, r.problemId)
+    const detail = await problemDetail(ctx, anyInstance, r.problemId)
     expect(detail?.selected.occurrences.map((o) => o.executionId)).toEqual(["latest", "middle", "oldest"])
     expect(detail?.selected.error).toEqual({ message: "latest" })
-    expect((await problemFailure(ctx, r.problemId, {}))?.executionId).toBe("latest")
+    expect((await problemFailure(ctx, anyInstance, r.problemId, {}))?.executionId).toBe("latest")
   })
 })

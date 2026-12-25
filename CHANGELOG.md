@@ -4,6 +4,51 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.22.3] - 2026-12-16
+
+### Fixed
+
+- **Check now works while n8n does not answer.** When n8n was down, still starting or refused the API key, Check now stopped with "Something went wrong on the server". It now checks the health of an instance that n8n-ops checks directly, and says why n8n could not be read.
+- **An agent's idle MCP connection no longer holds up an update.** Some agents keep a connection to n8n-ops open to wait for messages it never sends. The server being replaced waited for that connection to close, up to its 10-minute stop timeout, and meanwhile no server checked health, read failures or sent alerts. n8n-ops now refuses that connection, as the MCP standard allows; the agent's tools work as before. The update that installs this version can still wait, because the server it replaces is the earlier version.
+
+## [0.22.2] - 2026-12-15
+
+### Fixed
+
+- **An instance stays monitored after n8n restarts.** A check of the API key that met n8n while it was still starting took it for an unsupported n8n version: the instance showed "read only", and its failures and workflows were not read until the next key check, up to 6 hours later by default. n8n-ops now keeps what it knows about the key until n8n answers.
+- **On Windows, the agent skill no longer says "not connected" by mistake.** When the skill's PowerShell command ran several times at once, one run could look for the connection just while another replaced its file, and answer that the agent was not connected.
+
+## [0.22.1] - 2026-12-14
+
+### Fixed
+
+- **The role list in Add a User and Change role shows every role's name in full.** The list shows only the names; the chosen role's description stays under the field.
+
+## [0.22.0] - 2026-12-14
+
+### Added
+
+- **Users and roles.** An admin adds users on the new Users page and gives each one a role: Admin manages everything, Operator also runs backups, problem actions and refreshes, and Viewer only reads. A new user gets an invite link, by email or copied, that works for 72 hours, chooses a password with it, and sets up two-factor at the first sign-in. Users are disabled, never deleted, and n8n-ops always keeps one admin with two-factor. The existing account becomes the first admin, and its API tokens and agent connections stay with it. `reset-password` takes a username when there is more than one user.
+- **Instances per user.** An admin chooses which n8n instances each Operator and Viewer reaches: all of them, including ones added later, or a list. Everything they see and act on is limited to those instances: lists, search, home, counts and backups. A problem that also affects other instances shows only their part, and acting on the whole of it needs every instance it affects. Backups show them their own instances' results and destination names, without where the copies are stored or why a backup failed. Taking an instance away signs the user out.
+- **Every user connects their own agents.** Each user approves agents and makes API tokens on the Connected Agents page, which shows them only their own; admins see every user's, with its owner. An agent sees what its user sees: the same instances, and the n8n-ops Workers only for an admin's. Disabling the user, a smaller role or fewer instances end their agents and tokens.
+- **Link Telegram on the Account page.** Each user opens a link to the n8n-ops bot that works for 10 minutes, presses Start, and confirms the Telegram account on the Account page. A two-factor reset removes the link.
+- **Operators decide access requests on their instances.** An Admin or Operator decides a request when they act on every instance it names, on the Agent Access page, by the link in its email, or with the Telegram buttons once they linked Telegram. Approving also needs the agent's owner to still reach those instances. Each user sees their own agents' requests and the ones they may decide. An Operator's agents may ask for temporary access to the Operator's instances. Home tells admins when nobody who may decide a request gets it by email or Telegram.
+
+### Changed
+
+- **Restore, moves and the archive browser are admin only.**
+- **The Resolved and Mute buttons on Telegram problem messages work only for a linked user** whose role and instances allow the action. Anyone else gets an answer that says why. After the update, each user links Telegram on the Account page to use them again.
+- **Access request emails go to the users who may decide each request**, at the email set on their user and each in their own message, instead of the Email Reports recipients. Requests still waiting when you update are emailed again under this rule.
+- **The Telegram approvers list is gone.** In Telegram, a request's buttons work only for a linked user who may decide it.
+- **Lengthening the session limits signs out the other sessions of every user**, not only the admin's.
+- **Needs downtime.** The database gains users and roles in a way the earlier release cannot run beside: update to this release with the update with downtime in [docs/deploy.md](docs/deploy.md).
+
+## [0.21.3] - 2026-12-13
+
+### Added
+
+- **MCP clients show the n8n-ops logo.** The MCP server now gives its logo, as a 128 px PNG and as an SVG, inline in its server information, with the installation's public URL as its website.
+
 ### Changed
 
 - **Images no longer carry the `n8n-ops.compose-sha256` label.** `n8n-ops.rollout-from` is unchanged.

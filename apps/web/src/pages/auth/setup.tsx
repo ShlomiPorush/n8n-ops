@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Download } from "lucide-react"
 import QRCode from "qrcode"
 import { useEffect, useState } from "react"
@@ -13,28 +13,33 @@ import { PasswordInput } from "@/components/ui/password-input"
 import { ApiError, api, describeError, UNREACHABLE_TEXT, useApi } from "@/lib/api"
 import { authClient, authErrorText } from "@/lib/auth-client"
 import { download } from "@/lib/download"
+import { ME, meQuery } from "@/lib/me"
 import { loginPath, sessionStarted } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { DestinationFields, type DestinationForm, destinationBody, destinationForm } from "../destinations"
 import { AuthFrame, type TotpAnswer, TotpInput, totpAnswer } from "./shared"
 
-type Checklist = { twoFactor: boolean; backupKey: boolean; telegram: boolean; storage: boolean; instance: boolean }
-const steps = ["Account", "Two-Factor", "Backup Key", "Telegram", "Destination"] as const
-type Step = (typeof steps)[number]
+type Checklist = { backupKey: boolean; telegram: boolean; storage: boolean; instance: boolean }
+const adminSteps = ["Account", "Two-Factor", "Backup Key", "Telegram", "Destination"] as const
+type Step = (typeof adminSteps)[number]
+const userSteps: readonly Step[] = ["Two-Factor"]
 
 export function SetupPage() {
   const status = useApi<{ hasUser: boolean }>("/setup/status")
-  const checklist = useApi<Checklist>(status.data?.hasUser ? "/setup/checklist" : null)
+  const hasUser = Boolean(status.data?.hasUser)
+  const me = useQuery({ ...meQuery, enabled: hasUser })
+  const admin = me.data?.role === "admin"
+  const checklist = useApi<Checklist>(hasUser && admin ? "/setup/checklist" : null)
   const [password, setPassword] = useState("")
   const [skipped, setSkipped] = useState<Step[]>([])
   const resetting = useSearchParams()[0].has("reset")
   const navigate = useNavigate()
   const client = useQueryClient()
   useEffect(() => {
-    if (checklist.data) sessionStarted()
-  }, [checklist.data])
+    if (me.data) sessionStarted()
+  }, [me.data])
 
-  if (status.isLoading || checklist.isLoading)
+  if (status.isLoading || me.isLoading || (admin && !checklist.data && !checklist.error))
     return (
       <AuthFrame>
         <Loading />
@@ -48,14 +53,14 @@ export function SetupPage() {
         </Panel>
       </AuthFrame>
     )
-  const notSignedIn = checklist.error instanceof ApiError && checklist.error.status === 401
-  if (status.data.hasUser && notSignedIn)
-    return <Navigate to={loginPath("/", "", (checklist.error as ApiError).reason)} replace />
+  const notSignedIn = me.error instanceof ApiError && me.error.status === 401
+  if (hasUser && notSignedIn) return <Navigate to={loginPath("/", "", (me.error as ApiError).reason)} replace />
 
+  const u = me.data
   const c = checklist.data
   let step: Step | "done" = "done"
-  if (!status.data.hasUser) step = "Account"
-  else if (c && !c.twoFactor) step = "Two-Factor"
+  if (!hasUser) step = "Account"
+  else if (u && !u.twoFactor) step = "Two-Factor"
   else if (c && !c.backupKey) step = "Backup Key"
   else if (c && !c.telegram && !skipped.includes("Telegram") && !resetting) step = "Telegram"
   else if (c && !c.storage && !skipped.includes("Destination") && !resetting) step = "Destination"
@@ -63,14 +68,16 @@ export function SetupPage() {
 
   const refresh = async () => {
     await client.invalidateQueries({ queryKey: ["/setup/status"] })
+    await client.invalidateQueries({ queryKey: [ME] })
     await client.invalidateQueries({ queryKey: ["/setup/checklist"] })
   }
   const skip = (s: Step) => setSkipped([...skipped, s])
+  const steps = !hasUser || admin ? adminSteps : userSteps
   const index = steps.indexOf(step)
 
   return (
     <AuthFrame wide>
-      {c && <SessionGuard />}
+      {u && <SessionGuard />}
       <ol aria-label="Setup steps" className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5">
         {steps.map((s, i) => (
           <li
@@ -174,7 +181,7 @@ function AccountStep({ onDone }: { onDone: (password: string) => Promise<void> }
   return (
     <StepFrame
       title="Create Your Account"
-      description="n8n-ops has one user. Two-factor authentication is set up next and is required."
+      description="This is the first admin account. Two-factor authentication is set up next and is required."
       actions={
         <BusyButton
           type="submit"

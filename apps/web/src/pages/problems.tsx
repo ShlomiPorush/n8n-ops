@@ -86,6 +86,7 @@ import {
 } from "@/components/ui/table"
 import { ApiError, api, useApi, useApiMutation } from "@/lib/api"
 import { loadView } from "@/lib/load-state"
+import { useRights } from "@/lib/me"
 import { countOf, n, plural, word } from "@/lib/numbers"
 import { useNavigateFromOverlay } from "@/lib/overlay-history"
 import { useProblemAction } from "@/lib/problem-actions"
@@ -728,6 +729,7 @@ export function ProblemDetail({ id }: { id: string }) {
   const mute = useProblemAction(target, "mute", named)
   const reopen = useProblemAction(target, "reopen", named)
   const unmute = useProblemAction(target, "unmute", named)
+  const { act } = useRights()
 
   if (detail.isLoading) return <Loading>Loading the problem…</Loading>
   if (detail.error instanceof ApiError && detail.error.code === "regrouped" && !detail.data)
@@ -840,7 +842,7 @@ export function ProblemDetail({ id }: { id: string }) {
             <UserText>{single ? s.workflowName : p.title}</UserText>
           </h2>
           <div className="flex flex-wrap gap-2 @min-[40rem]/pane:self-start">
-            {p.status === "resolved" ? (
+            {!act ? null : p.status === "resolved" ? (
               <BusyButton key="reopen" size="sm" variant="primary" icon={RotateCcw} busyLabel="Reopening…" run={reopen}>
                 {single ? "Reopen" : "Reopen all"}
               </BusyButton>
@@ -856,7 +858,7 @@ export function ProblemDetail({ id }: { id: string }) {
                 {single ? "Mark resolved" : "Resolve all"}
               </BusyButton>
             )}
-            {p.status === "muted" ? (
+            {!act ? null : p.status === "muted" ? (
               <BusyButton
                 key="unmute"
                 size="sm"
@@ -880,18 +882,20 @@ export function ProblemDetail({ id }: { id: string }) {
               </BusyButton>
             ) : null}
             {single && openInN8n}
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <Button ref={more} size="sm" aria-label="More actions">
-                  <Ellipsis />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem onSelect={() => setMerging(true)}>
-                  <GitMerge /> Merge into…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {act && (
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <Button ref={more} size="sm" aria-label="More actions">
+                    <Ellipsis />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <DropdownMenuItem onSelect={() => setMerging(true)}>
+                    <GitMerge /> Merge into…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
         </div>
         <div className="grid gap-1.5 rounded-sm bg-fill px-3 py-2">
@@ -987,9 +991,7 @@ export function ProblemDetail({ id }: { id: string }) {
                       <TableCell className="text-end text-muted-foreground">
                         <When value={a.lastSeen} />
                       </TableCell>
-                      <TableCell className="w-0 text-end">
-                        <WorkflowActions problem={p} row={a} />
-                      </TableCell>
+                      <TableCell className="w-0 text-end">{act && <WorkflowActions problem={p} row={a} />}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

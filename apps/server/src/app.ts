@@ -8,11 +8,13 @@ import { tooLarge } from "./http/body-limit.ts"
 import type { Env } from "./http/types.ts"
 import { serveWeb } from "./http/web.ts"
 import { own } from "./lib/owned-work.ts"
+import { accountRoutes } from "./routes/account.ts"
 import { adminRoutes } from "./routes/admin.ts"
 import { overviewRoutes } from "./routes/overview.ts"
 import { sessionRoutes } from "./routes/session.ts"
 import { settingsRoutes } from "./routes/settings.ts"
 import { setupRoutes } from "./routes/setup.ts"
+import { usersRoutes } from "./routes/users.ts"
 
 export type AppOptions = {
   webDir?: string
@@ -48,6 +50,8 @@ export function createApp(ctx: Ctx, { webDir, sharedAssetsDir, mounts = [] }: Ap
   app.route("/api/settings", settingsRoutes(ctx))
   app.route("/api/admin", adminRoutes(ctx))
   app.route("/api/overview", overviewRoutes(ctx))
+  app.route("/api/users", usersRoutes(ctx))
+  app.route("/api/account", accountRoutes(ctx))
   for (const { path, router } of mounts) app.route(path, router)
 
   app.all("/api/*", (c) => c.json({ error: "not_found" }, 404))

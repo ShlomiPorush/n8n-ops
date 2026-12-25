@@ -27,6 +27,41 @@ describe("N8nClient", () => {
     expect(await new N8nClient("http://n", apiKey, fetch).discoverScopes()).toBeNull()
   })
 
+  it.each([
+    ["n8n before its API is up", "<!DOCTYPE html><pre>Cannot GET /api/v1/discover</pre>"],
+    ["a proxy without a route to n8n", "404 page not found"],
+    ["a proxy that answers in JSON", '{"message":"no Route matched with those values"}'],
+    ["an empty answer", ""],
+  ])("does not take a 404 from %s for an n8n without /discover", async (_from, body) => {
+    const fetch = vi.fn(async () => new Response(body, { status: 404 }))
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toMatchObject({ status: 404 })
+  })
+
+  it("says that n8n may still be starting when it answers with a page instead of JSON", async () => {
+    const fetch = vi.fn(async () => new Response("n8n is starting up. Please wait"))
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toEqual(
+      new N8nError("n8n did not answer with JSON; it may still be starting", 0),
+    )
+  })
+
+  it("keeps the reason when n8n cannot be reached for the key check", async () => {
+    const fetch = vi.fn(async () => Promise.reject(new TypeError("fetch failed")))
+    await expect(new N8nClient("http://n", apiKey, fetch).discoverScopes()).rejects.toEqual(
+      new N8nError("fetch failed", 0),
+    )
+  })
+
+  it("leaves the outcome of a write open when n8n answers it with a page instead of JSON", async () => {
+    const fetch = vi.fn(async () => new Response("<html></html>"))
+    const write = new N8nClient("http://n", apiKey, fetch).createWorkflow({
+      name: "w",
+      nodes: [],
+      connections: {},
+      settings: {},
+    })
+    await expect(write).rejects.not.toBeInstanceOf(N8nError)
+  })
+
   it("throws N8nError with the status on other failures", async () => {
     const fetch = vi.fn(async () => json({ message: "unauthorized" }, 401))
     await expect(new N8nClient("http://n", apiKey, fetch).listWorkflows()).rejects.toBeInstanceOf(N8nError)

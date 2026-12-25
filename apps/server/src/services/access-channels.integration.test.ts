@@ -13,7 +13,8 @@ import postgres from "postgres"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
-import { accessRequests, apiTokens, instances } from "../db/schema.ts"
+import { accessRequests, apiTokens, instances, user } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings, defaults } from "../lib/settings.ts"
@@ -24,6 +25,8 @@ import { notifyAccess } from "./access-notify.ts"
 const sends = vi.hoisted(() => ({
   telegram: [] as string[],
   email: [] as string[],
+  to: [] as unknown[],
+  afterSend: null as null | ((to: unknown) => Promise<void>),
   fail: { telegram: false, email: false },
   nextMessage: 100,
 }))
@@ -50,9 +53,11 @@ vi.mock("./alerts.ts", async (importOriginal) => ({
 
 vi.mock("./reports.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reports.ts")>()),
-  sendEmail: async (_ctx: unknown, report: { subject: string }) => {
+  sendEmail: async (_ctx: unknown, report: { subject: string }, _opts: unknown, to: unknown) => {
     if (sends.fail.email) throw new Error("SMTP refused")
     sends.email.push(report.subject)
+    sends.to.push(to)
+    await sends.afterSend?.(to)
     return ["ops@example.com"]
   },
 }))
@@ -139,8 +144,18 @@ beforeAll(async () => {
     .returning()
   const [token] = await ctx.db
     .insert(apiTokens)
-    .values({ name: "channels-bot", kind: "rest", prefix: "nops_r", tokenHash: sha256(secret), canRequestAccess: true })
+    .values({
+      userId: await tokenOwner(ctx.db),
+      name: "channels-bot",
+      kind: "rest",
+      prefix: "nops_r",
+      tokenHash: sha256(secret),
+      canRequestAccess: true,
+    })
     .returning()
+  await ctx.db
+    .insert(user)
+    .values({ id: "approver", name: "approver", email: "approver@example.com", role: "admin", twoFactorEnabled: true })
   if (!instance || !token) throw new Error("no instance or token")
   instanceName = instance.name
   tokenId = token.id
@@ -171,6 +186,7 @@ async function setUp({
     ...defaults.email,
     ...(emailSetUp ? { smtpHost: "smtp.invalid", recipients: ["ops@example.com"] } : {}),
   })
+  await on.settings.set("general", { ...defaults.general, publicUrl: "https://ops.example.com" })
   await on.settings.set("access", {
     ...defaults.access,
     notifyTelegram: telegram,
@@ -183,6 +199,8 @@ beforeEach(async () => {
   await ctx.db.update(accessRequests).set({ status: "denied", telegramMessageId: null })
   sends.telegram = []
   sends.email = []
+  sends.to = []
+  sends.afterSend = null
   sends.fail = { telegram: false, email: false }
   await setUp()
 })
@@ -210,7 +228,7 @@ const failedMinutesAgo = (id: string, channel: AccessChannel, minutes: number) =
 
 describe("the channel of an access request", () => {
   it("goes only where the agent asked, and the agent hears where it is to go and where it went", async () => {
-    const asked = await requestAccess(ctx, tokenId, ask(["telegram"]))
+    const asked = await requestAccess(ctx, tokenId, ask(["telegram"]), null)
     expect(asked.notify).toEqual(["telegram"])
     expect((await row(asked.id)).notifyChoice).toEqual(["telegram"])
     await notifyAccess(ctx)
@@ -222,20 +240,69 @@ describe("the channel of an access request", () => {
 
   it("follows the default when the agent does not choose, as agents of earlier skills do", async () => {
     await setUp({ defaultNotify: ["email"] })
-    const asked = await requestAccess(ctx, tokenId, ask())
+    const asked = await requestAccess(ctx, tokenId, ask(), null)
     expect(asked.notify).toEqual(["email"])
     expect((await row(asked.id)).notifyChoice).toBeNull()
     await notifyAccess(ctx)
     expect(sends.email).toHaveLength(1)
+    expect(sends.to).toEqual([["approver@example.com"]])
     expect(sends.telegram).toHaveLength(0)
+  })
+
+  it("mails each person who may decide on their own, so nobody sees the others' addresses", async () => {
+    await setUp({ defaultNotify: ["email"] })
+    await ctx.db
+      .insert(user)
+      .values({ id: "second", name: "second", email: "second@example.com", role: "admin", twoFactorEnabled: true })
+    try {
+      await requestAccess(ctx, tokenId, ask(), null)
+      await notifyAccess(ctx)
+      expect(sends.to).toEqual(expect.arrayContaining([["approver@example.com"], ["second@example.com"]]))
+      expect(sends.to).toHaveLength(2)
+    } finally {
+      await ctx.db.delete(user).where(eq(user.id, "second"))
+    }
+  })
+
+  it("does not mail a person who may no longer decide by the time their message is due", async () => {
+    await setUp({ defaultNotify: ["email"] })
+    await ctx.db
+      .insert(user)
+      .values({ id: "second", name: "second", email: "second@example.com", role: "admin", twoFactorEnabled: true })
+    sends.afterSend = async (to) => {
+      const other = (to as string[])[0] === "second@example.com" ? "approver" : "second"
+      await ctx.db.update(user).set({ banned: true }).where(eq(user.id, other))
+    }
+    try {
+      await requestAccess(ctx, tokenId, ask(), null)
+      await notifyAccess(ctx)
+      expect(sends.to).toHaveLength(1)
+    } finally {
+      await ctx.db.update(user).set({ banned: false }).where(eq(user.id, "approver"))
+      await ctx.db.delete(user).where(eq(user.id, "second"))
+    }
+  })
+
+  it("goes to the default when nobody who may decide has an email", async () => {
+    await setUp({ defaultNotify: ["telegram"] })
+    await ctx.db.update(user).set({ banned: true }).where(eq(user.id, "approver"))
+    try {
+      const asked = await requestAccess(ctx, tokenId, ask(["email"]), null)
+      expect(asked.notify).toEqual(["telegram"])
+      await notifyAccess(ctx)
+      expect(sends.email).toHaveLength(0)
+      expect(sends.telegram).toHaveLength(1)
+    } finally {
+      await ctx.db.update(user).set({ banned: false }).where(eq(user.id, "approver"))
+    }
   })
 
   it("goes to the default when the channel asked for is off, and nowhere beyond the default", async () => {
     await setUp({ telegram: false, defaultNotify: ["email"] })
-    const fallback = await requestAccess(ctx, tokenId, ask(["telegram"]))
+    const fallback = await requestAccess(ctx, tokenId, ask(["telegram"]), null)
     expect(fallback.notify).toEqual(["email"])
     await setUp({ telegram: false, email: false, defaultNotify: ["email"] })
-    const nowhere = await requestAccess(ctx, tokenId, ask())
+    const nowhere = await requestAccess(ctx, tokenId, ask(), null)
     expect(nowhere.notify).toEqual([])
     await notifyAccess(ctx)
     expect(sends.telegram).toHaveLength(0)
@@ -248,7 +315,7 @@ describe("the channel of an access request", () => {
 
   it("is sent when its channel is set up while it waits", async () => {
     await setUp({ telegramSetUp: false })
-    const asked = await requestAccess(ctx, tokenId, ask(["telegram", "email"]))
+    const asked = await requestAccess(ctx, tokenId, ask(["telegram", "email"]), null)
     expect(asked.notify).toEqual(["email"])
     await notifyAccess(ctx)
     expect(sends.email).toHaveLength(1)
@@ -263,7 +330,7 @@ describe("the channel of an access request", () => {
 
   it("goes to the default when the channel asked for is on but not set up", async () => {
     await setUp({ emailSetUp: false, defaultNotify: ["telegram"] })
-    const asked = await requestAccess(ctx, tokenId, ask(["email"]))
+    const asked = await requestAccess(ctx, tokenId, ask(["email"]), null)
     expect(asked.notify).toEqual(["telegram"])
     await notifyAccess(ctx)
     expect(sends.telegram).toHaveLength(1)
@@ -276,13 +343,13 @@ describe("the channel of an access request", () => {
 
   it("retries only the channel that failed, after its own retry time", async () => {
     sends.fail.email = true
-    const asked = await requestAccess(ctx, tokenId, ask())
+    const asked = await requestAccess(ctx, tokenId, ask(), null)
     await notifyAccess(ctx)
     expect(sends.telegram).toHaveLength(1)
     const after = await row(asked.id)
     expect(after.emailSentAt).toBeNull()
     expect(Object.keys(after.notifyFailed)).toEqual(["email"])
-    expect(after.notifyError).toMatch(/^Email: SMTP refused/)
+    expect(after.notifyError).toMatch(/^Email: 1 of 1 not sent/)
     sends.fail.email = false
     await notifyAccess(ctx)
     expect(sends.email).toHaveLength(0)
@@ -298,7 +365,7 @@ describe("the channel of an access request", () => {
   it("tries the default at once when the channel asked for failed and was turned off", async () => {
     await setUp({ defaultNotify: ["email"] })
     sends.fail.telegram = true
-    const asked = await requestAccess(ctx, tokenId, ask(["telegram"]))
+    const asked = await requestAccess(ctx, tokenId, ask(["telegram"]), null)
     await notifyAccess(ctx)
     expect(sends.telegram).toHaveLength(0)
     expect(sends.email).toHaveLength(0)
@@ -311,7 +378,7 @@ describe("the channel of an access request", () => {
   it("retries a channel on its own failure time, not on a later failure of another channel", async () => {
     await setUp({ defaultNotify: ["email"] })
     sends.fail = { telegram: true, email: true }
-    const asked = await requestAccess(ctx, tokenId, ask(["telegram"]))
+    const asked = await requestAccess(ctx, tokenId, ask(["telegram"]), null)
     await notifyAccess(ctx)
     await failedMinutesAgo(asked.id, "telegram", defaults.alerts.retryMin)
     await setUp({ telegram: false, defaultNotify: ["email"] })
@@ -353,10 +420,14 @@ describe("the channel of an access request", () => {
   })
 
   it("takes the choice over MCP", async () => {
-    const mcp = buildMcpServer(ctx, (_tool, _kind, _args, run) => run(), {
-      tokenId,
-      publicUrl: "https://ops.example.com",
-    })
+    const mcp = buildMcpServer(
+      ctx,
+      (_tool, _kind, _args, run) => run(),
+      { admin: true, reach: null },
+      {
+        access: { tokenId, publicUrl: "https://ops.example.com" },
+      },
+    )
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
     const client = new Client({ name: "test", version: "1" })
     await mcp.connect(serverSide)
@@ -384,6 +455,9 @@ describe("the channel of an access request", () => {
 describe("the upgrade to channels per request (0025)", () => {
   it("keeps a waiting request half sent, which then follows the default without sending twice", async () => {
     const database = await freshDatabase(migrationsUpTo("0024_access_instances_cleanup"))
+    await database.db.execute(
+      sql`INSERT INTO auth_user (id, name, email) VALUES ('owner', 'owner', 'owner@n8n-ops.local')`,
+    )
     const [token] = await database.db.execute<{ id: string }>(
       sql`INSERT INTO api_tokens (name, kind, prefix, token_hash, can_request_access) VALUES ('old-bot', 'rest', 'nops_r', ${`old-${randomBytes(4).toString("hex")}`}, true) RETURNING id`,
     )
@@ -409,6 +483,13 @@ describe("the upgrade to channels per request (0025)", () => {
     expect(after?.notifyError).toBe("Email: SMTP refused")
 
     const upgraded = { ...ctx, db: database.db, settings: createSettings(database.db) } as Ctx
+    await database.db.insert(user).values({
+      id: "approver",
+      name: "approver",
+      email: "approver@example.com",
+      role: "admin",
+      twoFactorEnabled: true,
+    })
     await setUp({ on: upgraded })
     await notifyAccess(upgraded)
     expect(sends.email).toHaveLength(1)

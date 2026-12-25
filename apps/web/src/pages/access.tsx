@@ -121,6 +121,7 @@ type AccessDetail = AccessRow & {
     refused: string | null
     change: boolean
   }[]
+  canDecide: boolean
   editor?: EditorChoices
 }
 
@@ -392,10 +393,9 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
   const label = instanceLabel(r.instances)
   const granted = grantedNames(r.instances)
   const agent = r.token
-  const editing = r.status === "pending" && r.editor !== undefined
+  const editing = r.canDecide && r.status === "pending" && r.editor !== undefined
   const editor = useApprovalEdit(r)
-  const settings = useApi<{ maxMinutes?: number }>(editing ? "/settings/access" : null)
-  const maxMinutes = settings.data?.maxMinutes
+  const maxMinutes = r.editor?.maxMinutes
   const approve = useApiMutation<ApproveBody>("POST", `/access/${id}/approve`, {
     invalidate,
     success: () => `Access approved for ${agent} on ${label}`,
@@ -481,7 +481,7 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
         </p>
         {r.status === "pending" && <Notified r={r} />}
         <div className="flex flex-wrap items-center gap-2">
-          {r.status === "pending" && (
+          {r.canDecide && r.status === "pending" && (
             <>
               <BusyButton
                 variant="primary"
@@ -519,7 +519,7 @@ function AccessDetailView({ r, detail }: { r: AccessDetail; detail: ReturnType<t
               )}
             </>
           )}
-          {r.status === "approved" && (
+          {r.canDecide && r.status === "approved" && (
             <BusyButton
               variant="danger"
               icon={Ban}
@@ -965,14 +965,7 @@ function Notified({ r }: { r: AccessRow }) {
   const sent = [r.telegramMessageId !== null && "Telegram", r.emailSentAt && "email"].filter(Boolean)
   return (
     <p className="text-muted-foreground">
-      {sent.length ? (
-        `Sent to ${sent.join(" and ")}.`
-      ) : (
-        <>
-          Not sent anywhere yet. Turn on requests for Telegram or email, and check the default channels, in Settings →
-          Agent Access.
-        </>
-      )}
+      {sent.length ? `Sent to ${sent.join(" and ")}.` : "Not sent anywhere yet."}
       {r.notifyError && <span className="block font-semibold text-fail">Last attempt failed: {r.notifyError}</span>}
     </p>
   )

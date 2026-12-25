@@ -135,7 +135,6 @@ export function settingsRoutes(ctx: Ctx) {
       if (actor.kind !== "user") return c.json({ error: "unauthorized" }, 401)
       const stored = await storeClocks(ctx, parsed.data as Section<"security">, {
         sessionId: actor.sessionId,
-        userId: actor.id,
         actor: actor.username,
         changed,
       })

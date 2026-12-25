@@ -1,31 +1,68 @@
 import { and, eq, isNull } from "drizzle-orm"
 import { createMiddleware } from "hono/factory"
 import type { Ctx } from "../context.ts"
-import { apiTokens } from "../db/schema.ts"
+import { apiTokens, type Role, user } from "../db/schema.ts"
 import { sha256 } from "../lib/crypto.ts"
+import { reachOf } from "../services/reach.ts"
 import { type CheckMode, checkSession } from "../services/session-policy.ts"
 import { addressOf, headerCount, incomingOf, limiter } from "./address.ts"
 import { fromAnotherPage } from "./origin.ts"
 import type { Env } from "./types.ts"
+import { allows, needOf } from "./user-policy.ts"
 
 export function requireUser(ctx: Ctx, options: { allowWithoutTotp?: boolean; mode?: CheckMode } = {}) {
   return createMiddleware<Env>(async (c, next) => {
     const refused = await fromAnotherPage(ctx, c)
     if (refused) return refused
+    const route = needOf(c)
+    if (route.kind === "unknown") {
+      ctx.log.error("a route is missing from the user policy", { route: route.key })
+      return c.json({ error: "forbidden" }, 403)
+    }
     const { auth } = await ctx.auth()
     const result = await auth.api.getSession({ headers: c.req.raw.headers })
     if (!result) return c.json({ error: "unauthorized" }, 401)
-    const u = result.user as typeof result.user & { username?: string | null; twoFactorEnabled?: boolean | null }
+    const u = result.user as SessionUser
+    if (u.banned) return c.json({ error: "unauthorized" }, 401)
     const username = u.username ?? u.name
     const check = await checkSession(ctx, result.session.id, { mode: options.mode ?? "request", actor: username })
     if (!check.ok) return c.json(sessionEndedAnswer(check.reason), 401)
     if (!signedIn(u, check)) return c.json(notSignedInAnswer, 401)
     const twoFactorEnabled = Boolean(u.twoFactorEnabled)
     if (!twoFactorEnabled && !options.allowWithoutTotp) return c.json({ error: "totp_required" }, 403)
-    c.set("actor", { kind: "user", id: u.id, username, twoFactorEnabled, sessionId: result.session.id })
+    const role = roleOf(u)
+    if (route.kind === "known" && !allows(role, route.need)) return c.json(forbiddenAnswer, 403)
+    c.set("actor", { kind: "user", id: u.id, username, role, twoFactorEnabled, sessionId: result.session.id })
     c.set("session", check.status)
+    c.set("reach", await reachOf(ctx.db, { id: u.id, role }))
     await next()
   })
+}
+
+export type SessionUser = {
+  id: string
+  name: string
+  username?: string | null
+  twoFactorEnabled?: boolean | null
+  role?: string | null
+  banned?: boolean | null
+}
+
+export const roleOf = (u: { role?: string | null }): Role =>
+  u.role === "admin" || u.role === "operator" ? u.role : "viewer"
+
+type Owner = { role?: string | null; banned?: boolean | null; twoFactorEnabled?: boolean | null }
+
+export const ownerMayUseAgents = (owner: Owner) => !owner.banned && owner.twoFactorEnabled === true
+
+export const roleMayRequestAccess = (role: Role) => allows(role, "act")
+
+export const ownerMayRequestAccess = (owner: Owner) => ownerMayUseAgents(owner) && roleMayRequestAccess(roleOf(owner))
+
+export const forbiddenAnswer = {
+  error: "forbidden",
+  code: "FORBIDDEN",
+  message: "Your role does not allow this. Ask an admin.",
 }
 
 export const signedIn = (user: { twoFactorEnabled?: boolean | null }, session: { twoFactorVerified: boolean }) =>
@@ -91,20 +128,29 @@ export function requireToken(ctx: Ctx, kind: "mcp" | "rest") {
       return challenge("invalid_token")
     }
 
-    const [row] = await ctx.db
-      .select()
+    const [found] = await ctx.db
+      .select({
+        token: apiTokens,
+        owner: { role: user.role, banned: user.banned, twoFactorEnabled: user.twoFactorEnabled },
+      })
       .from(apiTokens)
+      .innerJoin(user, eq(user.id, apiTokens.userId))
       .where(and(eq(apiTokens.tokenHash, sha256(token)), isNull(apiTokens.revokedAt)))
+    const row = found?.token
     if (row && row.kind === kind) {
+      if (!found || !ownerMayUseAgents(found.owner)) return challenge("invalid_token")
       await touch(ctx, row.id, row.lastUsedAt)
+      const owner = { id: row.userId, role: roleOf(found.owner) }
       c.set("actor", {
         kind: "token",
         id: row.id,
         name: row.name,
         tokenKind: kind,
-        canRequestAccess: row.canRequestAccess,
+        canRequestAccess: row.canRequestAccess && ownerMayRequestAccess(found.owner),
         manual: true,
+        owner,
       })
+      c.set("reach", await reachOf(ctx.db, owner))
       return next()
     }
     if (row || !ctx.agents) return refuse()
@@ -112,14 +158,17 @@ export function requireToken(ctx: Ctx, kind: "mcp" | "rest") {
     const agent = await ctx.agents.verify(token, kind)
     if (!agent.ok) return agent.reason === "insufficient" ? challenge("insufficient_scope") : refuse()
     await touch(ctx, agent.row.id, agent.row.lastUsedAt)
+    const owner = { id: agent.row.userId, role: roleOf(agent.account) }
     c.set("actor", {
       kind: "token",
       id: agent.row.id,
       name: agent.row.name,
       tokenKind: kind,
-      canRequestAccess: agent.canRequestAccess && agent.row.canRequestAccess,
+      canRequestAccess: agent.canRequestAccess && agent.row.canRequestAccess && ownerMayRequestAccess(agent.account),
       manual: false,
+      owner,
     })
+    c.set("reach", await reachOf(ctx.db, owner))
     return next()
   })
 }

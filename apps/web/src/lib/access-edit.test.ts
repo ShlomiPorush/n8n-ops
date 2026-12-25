@@ -54,6 +54,7 @@ const request = {
 
 const choices: EditorChoices = {
   grantable: { [A]: ["workflow:list", "workflow:read"], [B]: ["workflow:read"] },
+  maxMinutes: 60,
   others: [{ instanceId: C, name: "n8n-c", scopes: ["execution:list"] }],
 }
 
@@ -115,12 +116,20 @@ describe("the approval editor", () => {
   })
 
   it("starts an instance that can be granted nothing as left out, and drops scopes no longer allowed", () => {
-    const base = initialEdit(request, { grantable: { [A]: [], [B]: ["workflow:list", "workflow:read"] }, others: [] })
+    const base = initialEdit(request, {
+      grantable: { [A]: [], [B]: ["workflow:list", "workflow:read"] },
+      maxMinutes: 60,
+      others: [],
+    })
     expect(base.instances.map((i) => [i.included, i.scopes])).toEqual([
       [false, []],
       [true, ["workflow:read"]],
     ])
-    const narrowed = initialEdit(request, { grantable: { [A]: ["workflow:list"], [B]: ["workflow:list"] }, others: [] })
+    const narrowed = initialEdit(request, {
+      grantable: { [A]: ["workflow:list"], [B]: ["workflow:list"] },
+      maxMinutes: 60,
+      others: [],
+    })
     expect(narrowed.instances.map((i) => [i.included, i.scopes])).toEqual([
       [true, ["workflow:list"]],
       [true, []],
@@ -214,7 +223,7 @@ describe("what the editor shows", () => {
     const [a, b] = kept.instances
     if (!a || !b) throw new Error("instances")
     const edits = { ...kept, instances: [{ ...a, scopes: ["workflow:list", "workflow:read"] }, b] }
-    const narrowed: EditorChoices = { grantable: { [A]: ["workflow:list"], [B]: [] }, others: [] }
+    const narrowed: EditorChoices = { grantable: { [A]: ["workflow:list"], [B]: [] }, maxMinutes: 60, others: [] }
     const shown = onScreen(edits, narrowed)
     expect(shown.instances.map((i) => [i.included, i.scopes])).toEqual([
       [true, ["workflow:list"]],

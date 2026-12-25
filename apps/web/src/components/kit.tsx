@@ -640,8 +640,8 @@ export function Locked({
 }: {
   title: React.ReactNode
   children: React.ReactNode
-  to: string
-  action: string
+  to?: string
+  action?: string
   className?: string
 }) {
   return (
@@ -656,9 +656,11 @@ export function Locked({
         <b className="block font-title">{title}</b>
         <p className="mt-0.5 text-muted-foreground">{children}</p>
       </div>
-      <Button size="sm" asChild className="col-start-2 mt-2 justify-self-start md:col-start-3 md:mt-0">
-        <Link to={to}>{action}</Link>
-      </Button>
+      {to && action && (
+        <Button size="sm" asChild className="col-start-2 mt-2 justify-self-start md:col-start-3 md:mt-0">
+          <Link to={to}>{action}</Link>
+        </Button>
+      )}
     </div>
   )
 }

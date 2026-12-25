@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http"
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test"
-import { design, dialogClosed, openNewToken, ownPage, randomSecret, signIn } from "./helpers.ts"
+import { design, dialogClosed, openNewToken, ownPage, randomSecret, signIn, username } from "./helpers.ts"
 
 test.describe.configure({ mode: "serial" })
 
@@ -14,6 +14,8 @@ let secret = ""
 const chatId = "4242"
 const mailApi = process.env.E2E_MAIL_URL ?? "http://mail:8025"
 const publicUrl = process.env.E2E_BASE_URL ?? "http://localhost:8080"
+
+const approver = "approver@example.com"
 
 test.beforeAll(async ({ browser }) => {
   let messageId = 100
@@ -33,7 +35,11 @@ test.beforeAll(async ({ browser }) => {
       }
       const sent = method === "sendMessage" ? ++messageId : undefined
       calls.push({ method, body, messageId: sent })
-      const result = sent ? { message_id: sent } : true
+      const result = sent
+        ? { message_id: sent }
+        : method === "getMe"
+          ? { id: 1, is_bot: true, first_name: "n8n-ops", username: "e2e_ops_bot" }
+          : true
       res.end(JSON.stringify({ ok: true, result }))
     })
   })
@@ -85,6 +91,22 @@ async function press(request: APIRequestContext, data: string, fromId: number, m
   expect(res.status()).toBe(200)
 }
 
+async function startFromTelegram(request: APIRequestContext, code: string) {
+  const res = await request.post("/api/telegram/webhook", {
+    headers: { "x-telegram-bot-api-secret-token": secret },
+    data: {
+      update_id: Date.now(),
+      message: {
+        message_id: 1,
+        text: `/start ${code}`,
+        chat: { id: Number(chatId), type: "private" },
+        from: { id: Number(chatId), first_name: "Tester" },
+      },
+    },
+  })
+  expect(res.status()).toBe(200)
+}
+
 async function ask(request: APIRequestContext, reason: string) {
   const asked = await mcp(request, "request_instance_access", {
     instance: "e2e-n8n",
@@ -114,6 +136,21 @@ test("Telegram and email are connected", async () => {
     expect(secret.length).toBeGreaterThan(20)
   }).toPass({ timeout: 15_000 })
 
+  await page.context().route("https://t.me/**", (route) => route.fulfill({ body: "" }))
+  await page.goto("/account")
+  const opened = page.waitForEvent("popup")
+  await page.getByRole("button", { name: "Link Telegram" }).click()
+  await (await opened).close()
+  const link = (await page.getByRole("link", { name: "open the link" }).getAttribute("href")) ?? ""
+  await startFromTelegram(page.request, new URL(link).searchParams.get("start") ?? "")
+  await page.getByRole("button", { name: "I pressed Start" }).click()
+  await expect(page.getByText("pressed Start. Link it to your n8n-ops user only if it is yours.")).toBeVisible()
+  await page.getByRole("button", { name: "Link this account" }).click()
+  await expect(page.getByText("Telegram linked")).toBeVisible()
+
+  const me = (await (await page.request.get("/api/session/me")).json()) as { id: string }
+  expect((await page.request.patch(`/api/users/${me.id}`, { data: { email: approver } })).ok()).toBe(true)
+
   await page.goto("/settings/email")
   await page.getByLabel("Recipients").fill("operator@example.com")
   await page.getByLabel("From address").fill("n8n-ops@example.com")
@@ -140,13 +177,13 @@ test("a new request reaches Telegram with buttons and email with a link", async 
   expect(keyboard[0]?.map((b) => b.callback_data)).toEqual([`xa:${id}:0:g`, `xd:${id}`])
   expect(keyboard[1]?.map((b) => b.callback_data)).toEqual([`xe:${id}`])
 
-  let mail: { ID: string } | undefined
+  let mail: { ID: string; To: { Address: string }[] } | undefined
   await expect(async () => {
     const list = (await (await fetch(`${mailApi}/api/v1/messages`)).json()) as {
-      messages: { ID: string; Subject: string }[]
+      messages: { ID: string; Subject: string; To: { Address: string }[] }[]
     }
     mail = list.messages.find((m) => m.Subject === "n8n-ops: e2e-approvals-agent asks for 15 min of access to e2e-n8n")
-    expect(mail).toBeTruthy()
+    expect(mail?.To.map((t) => t.Address)).toEqual([approver])
   }).toPass({ timeout: 30_000 })
   const body = (await (await fetch(`${mailApi}/api/v1/message/${mail?.ID}`)).json()) as { Text: string }
   expect(body.Text).toContain(`${publicUrl}/access/${id}`)
@@ -157,7 +194,9 @@ test("a new request reaches Telegram with buttons and email with a link", async 
   await expect(page.getByText("Sent to Telegram and email.")).toBeVisible()
 })
 
-test("only an approver can approve from Telegram, and the message shows the outcome", async ({ request }) => {
+test("only a linked user who may decide can approve from Telegram, and the message shows the outcome", async ({
+  request,
+}) => {
   const reason = "Check the ERP sync schedule (Telegram approval)"
   const messageId = (await announcement(reason)).messageId ?? 0
   const requests = (await (await page.request.get("/api/access")).json()) as { id: string; reason: string }[]
@@ -166,7 +205,9 @@ test("only an approver can approve from Telegram, and the message shows the outc
   await press(request, `xa:${id}:0:g`, 999, messageId)
   await expect(async () => {
     const refused = calls.find(
-      (c) => c.method === "answerCallbackQuery" && String(c.body.text).includes("Only approvers"),
+      (c) =>
+        c.method === "answerCallbackQuery" &&
+        String(c.body.text).includes("Link your Telegram on your n8n-ops Account page"),
     )
     expect(refused).toBeTruthy()
   }).toPass({ timeout: 10_000 })
@@ -185,10 +226,10 @@ test("only an approver can approve from Telegram, and the message shows the outc
   await press(request, `xa:${id}:0:g`, Number(chatId), messageId)
   const approved = await mcp(request, "get_access_request", { requestId: id })
   expect(approved.status).toBe("approved")
-  expect(approved.decidedBy).toBe(`telegram:${chatId}`)
+  expect(approved.decidedBy).toBe(username)
   expect(approved.key).toMatch(/^nops_n8n_/)
   const edits = () => calls.filter((c) => c.method === "editMessageText" && c.body.message_id === messageId)
-  const edited = edits().find((c) => String(c.body.text).includes(`✅ <b>Approved</b> by ${chatId} via Telegram`))
+  const edited = edits().find((c) => String(c.body.text).includes(`✅ <b>Approved</b> by ${username} via Telegram`))
   expect(String(edited?.body.text).startsWith("✅ <b>Access request</b>")).toBe(true)
   expect(edited?.body.reply_markup).toEqual({ inline_keyboard: [] })
 
@@ -378,7 +419,7 @@ test("a request for two instances is changed in Telegram, then approved as shown
 
     await expect(async () => {
       const text = String(edits().at(-1)?.body.text)
-      expect(text).toContain(`✅ <b>Approved</b> by ${chatId} via Telegram, with changes`)
+      expect(text).toContain(`✅ <b>Approved</b> by ${username} via Telegram, with changes`)
       expect(text).toContain("⬜ <s>e2e-n8n-b</s> · left out")
       expect(edits().at(-1)?.body.reply_markup).toEqual({ inline_keyboard: [] })
     }).toPass({ timeout: 20_000 })

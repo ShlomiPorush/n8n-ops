@@ -386,7 +386,7 @@ describe("applyHealth", () => {
       "e2e-host",
     )
     expect((await row())?.health).toBe("ok")
-    const [queues] = await agentQueues(ctx)
+    const [queues] = await agentQueues(ctx, { admin: true, reach: null })
     const [worker] = (queues?.workers ?? []) as Record<string, unknown>[]
     expect(worker).toMatchObject({
       state: "ready",

@@ -1,5 +1,5 @@
-import { and, count, desc, eq, gt, inArray, isNull, like, or, sql } from "drizzle-orm"
-import { Hono } from "hono"
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, like, or, sql } from "drizzle-orm"
+import { type Context, Hono } from "hono"
 import type { Ctx } from "../context.ts"
 import {
   accessRequests,
@@ -13,11 +13,13 @@ import {
 } from "../db/schema.ts"
 import { requireUser } from "../http/middleware.ts"
 import type { Env } from "../http/types.ts"
+import { allows } from "../http/user-policy.ts"
 import { oneAtATime } from "../lib/one-at-a-time.ts"
-import { instancesOf } from "../services/access.ts"
+import { instancesOf, mayDecide, unheardCount, type Viewer, visibleTo } from "../services/access.ts"
 import { currentHealth, WORKER_ONLINE_MS } from "../services/collection.ts"
 import { activeOnly, activeWith, can } from "../services/instances.ts"
 import { openProblemCount, problemItems } from "../services/problem-view.ts"
+import { inReach, type Reach } from "../services/reach.ts"
 import { telegramPlainText } from "../services/telegram.ts"
 
 export { WORKER_ONLINE_MS }
@@ -49,7 +51,17 @@ export type AttentionItem = { tone: Tone } & (
   | { kind: "instance"; id: string; name: string; health: string; detail: string; at: Date | null }
   | { kind: "backup"; id: string; name: string; detail: string; running: boolean; at: Date | null }
   | { kind: "worker"; id: string; name: string; at: Date | null }
-  | { kind: "access"; id: string; name: string; agent: string; detail: string; at: Date | null; revision: number }
+  | {
+      kind: "access"
+      id: string
+      name: string
+      agent: string
+      detail: string
+      at: Date | null
+      revision: number
+      canDecide: boolean
+    }
+  | { kind: "approvers"; id: string; name: string; detail: string; at: null }
 )
 
 export type UncheckedItem = {
@@ -135,19 +147,44 @@ export function backupItem(
   }
 }
 
-async function accessPart(ctx: Ctx): Promise<Part> {
+export type Scope = { admin: boolean; reach: Reach; viewer: Viewer }
+
+const waitingFor = (viewer: Viewer) =>
+  and(eq(accessRequests.status, "pending"), gt(accessRequests.decideBy, new Date()), visibleTo(viewer))
+
+async function accessPart(ctx: Ctx, scope: Scope): Promise<Part> {
   const waiting = await ctx.db
     .select({ r: accessRequests, tokenName: apiTokens.name })
     .from(accessRequests)
     .innerJoin(apiTokens, eq(accessRequests.tokenId, apiTokens.id))
-    .where(and(eq(accessRequests.status, "pending"), gt(accessRequests.decideBy, new Date())))
+    .where(waitingFor(scope.viewer))
     .orderBy(desc(accessRequests.requestedAt))
   const children = await instancesOf(
     ctx.db,
     waiting.map((w) => w.r.id),
   )
-  return listed(
-    waiting.map(({ r, tokenName }) => {
+  const idsOf = (id: string) => (children.get(id) ?? []).map((c) => c.instanceId)
+  const unheard = scope.admin
+    ? await unheardCount(
+        ctx,
+        waiting.map((w) => ({ ids: idsOf(w.r.id), choice: w.r.notifyChoice })),
+      )
+    : 0
+  const warning: AttentionItem[] = unheard
+    ? [
+        {
+          kind: "approvers",
+          tone: "warn",
+          id: "approvers",
+          name: "Agent Access",
+          detail: `Nobody who may decide ${unheard === 1 ? "a waiting request" : `${unheard} waiting requests`} gets it by email or Telegram. Set a real email on a user who may decide, or have them link Telegram on the Account page.`,
+          at: null,
+        },
+      ]
+    : []
+  return listed([
+    ...warning,
+    ...waiting.map(({ r, tokenName }) => {
       const asked = (children.get(r.id) ?? []).filter((c) => c.requestedScopes !== null)
       const first = asked[0]?.instanceName ?? "?"
       return {
@@ -159,12 +196,13 @@ async function accessPart(ctx: Ctx): Promise<Part> {
         detail: `${tokenName} asks for access: ${r.reason}`,
         at: r.requestedAt,
         revision: r.revision,
-      }
+        canDecide: mayDecide(scope.viewer.act, idsOf(r.id)),
+      } as const
     }),
-  )
+  ])
 }
 
-async function problemsPart(ctx: Ctx): Promise<Part> {
+async function problemsPart(ctx: Ctx, scope: Scope): Promise<Part> {
   const dayAgo = new Date(Date.now() - 86_400_000)
   const eligible = ctx.db
     .select({
@@ -177,6 +215,7 @@ async function problemsPart(ctx: Ctx): Promise<Part> {
       and(
         eq(affectedWorkflows.status, "open"),
         gt(affectedWorkflows.lastSeen, dayAgo),
+        inReach(affectedWorkflows.instanceId, scope.reach),
         or(eq(affectedWorkflows.regression, true), gt(affectedWorkflows.firstSeen, dayAgo)),
       ),
     )
@@ -197,6 +236,7 @@ async function problemsPart(ctx: Ctx): Promise<Part> {
   const total = shown[0]?.total ?? 0
   const items = await problemItems(
     ctx,
+    scope.reach,
     shown.map((p) => p.id),
     1,
   )
@@ -230,8 +270,11 @@ async function problemsPart(ctx: Ctx): Promise<Part> {
   }
 }
 
-async function instancesPart(ctx: Ctx): Promise<Part> {
-  const all = await ctx.db.select().from(instances).where(activeOnly)
+async function instancesPart(ctx: Ctx, scope: Scope): Promise<Part> {
+  const all = await ctx.db
+    .select()
+    .from(instances)
+    .where(and(activeOnly, inReach(instances.id, scope.reach)))
   const now = await currentHealth(ctx, all)
   const items: AttentionItem[] = []
   const unchecked: UncheckedItem[] = []
@@ -283,7 +326,7 @@ async function instancesPart(ctx: Ctx): Promise<Part> {
   return { ...listed(items), unchecked }
 }
 
-async function backupsPart(ctx: Ctx): Promise<Part> {
+async function backupsPart(ctx: Ctx, scope: Scope): Promise<Part> {
   const run = {
     status: backupRuns.status,
     error: backupRuns.error,
@@ -309,7 +352,7 @@ async function backupsPart(ctx: Ctx): Promise<Part> {
       })
       .from(instances)
       .leftJoinLateral(last, sql`true`)
-      .where(activeWith("backup")),
+      .where(and(activeWith("backup"), inReach(instances.id, scope.reach))),
     ctx.db
       .select()
       .from(alertState)
@@ -323,14 +366,18 @@ async function backupsPart(ctx: Ctx): Promise<Part> {
   ])
   const targets = [
     ...all,
-    {
-      id: "self",
-      name: "n8n-ops database",
-      status: self?.status ?? null,
-      error: self?.error ?? null,
-      startedAt: self?.startedAt ?? null,
-      finishedAt: self?.finishedAt ?? null,
-    },
+    ...(scope.admin
+      ? [
+          {
+            id: "self",
+            name: "n8n-ops database",
+            status: self?.status ?? null,
+            error: self?.error ?? null,
+            startedAt: self?.startedAt ?? null,
+            finishedAt: self?.finishedAt ?? null,
+          },
+        ]
+      : []),
   ]
   const byTarget = new Map<string, AttentionItem>()
   for (const t of targets) {
@@ -342,7 +389,7 @@ async function backupsPart(ctx: Ctx): Promise<Part> {
       name: t.name,
       detail:
         t.status === "failed"
-          ? `Last backup failed${t.error ? `: ${t.error.slice(0, 500)}` : ""}`
+          ? `Last backup failed${t.error ? (scope.admin ? `: ${t.error.slice(0, 500)}` : ". An admin can see why.") : ""}`
           : "Some copies of the last backup failed",
       running: false,
       at: t.finishedAt ?? t.startedAt,
@@ -356,7 +403,8 @@ async function backupsPart(ctx: Ctx): Promise<Part> {
   return listed([...byTarget.values()])
 }
 
-async function workersPart(ctx: Ctx): Promise<Part> {
+async function workersPart(ctx: Ctx, scope: Scope): Promise<Part> {
+  if (!scope.admin) return listed([])
   const offlineSince = new Date(Date.now() - WORKER_ONLINE_MS)
   const items: AttentionItem[] = []
   for (const w of await ctx.db.select().from(workers).where(isNull(workers.revokedAt))) {
@@ -366,7 +414,7 @@ async function workersPart(ctx: Ctx): Promise<Part> {
   return listed(items)
 }
 
-const readers: Record<AttentionSource, (ctx: Ctx) => Promise<Part>> = {
+const readers: Record<AttentionSource, (ctx: Ctx, scope: Scope) => Promise<Part>> = {
   access: accessPart,
   problems: problemsPart,
   instances: instancesPart,
@@ -376,6 +424,7 @@ const readers: Record<AttentionSource, (ctx: Ctx) => Promise<Part>> = {
 
 export async function attention(
   ctx: Ctx,
+  scope: Scope,
   { read = readers, timeout = SOURCE_TIMEOUT_MS }: { read?: typeof readers; timeout?: number } = {},
 ): Promise<Attention> {
   const parts = await Promise.all(
@@ -388,7 +437,7 @@ export async function attention(
           reject(new Error(`no answer in ${timeout} ms`))
         }, timeout)
       })
-      const inTurn = oneAtATime(`attention:${source}`, async () => (waiting ? read[source](ctx) : null))
+      const inTurn = oneAtATime(`attention:${source}`, async () => (waiting ? read[source](ctx, scope) : null))
       try {
         return [source, await Promise.race([inTurn, late])]
       } catch (error) {
@@ -406,39 +455,57 @@ export function overviewRoutes(ctx: Ctx) {
   const app = new Hono<Env>()
   app.use("*", requireUser(ctx))
 
+  const scopeOf = (c: Context<Env>): Scope => {
+    const actor = c.get("actor")
+    const reach = c.get("reach")
+    return {
+      admin: actor.kind === "user" && actor.role === "admin",
+      reach,
+      viewer: { userId: actor.id, act: actor.kind === "user" && allows(actor.role, "act") ? reach : [] },
+    }
+  }
+
   app.get("/summary", async (c) => {
+    const { admin, reach, viewer } = scopeOf(c)
     const onlineSince = new Date(Date.now() - WORKER_ONLINE_MS)
     const [open, [total], [online], [pendingAccess]] = await Promise.all([
-      openProblemCount(ctx),
+      openProblemCount(ctx, { reach }),
       ctx.db.select({ n: count() }).from(workers).where(isNull(workers.revokedAt)),
       ctx.db
         .select({ n: count() })
         .from(workers)
         .where(and(isNull(workers.revokedAt), gt(workers.lastSeenAt, onlineSince))),
-      ctx.db
-        .select({ n: count() })
-        .from(accessRequests)
-        .where(and(eq(accessRequests.status, "pending"), gt(accessRequests.decideBy, new Date()))),
+      ctx.db.select({ n: count() }).from(accessRequests).where(waitingFor(viewer)),
     ])
     return c.json({
       openProblems: open,
       pendingAccess: pendingAccess?.n ?? 0,
-      workers: { online: online?.n ?? 0, total: total?.n ?? 0 },
+      workers: admin ? { online: online?.n ?? 0, total: total?.n ?? 0 } : { online: 0, total: 0 },
       version: ctx.version,
     })
   })
 
-  app.get("/attention", async (c) => c.json(await attention(ctx)))
+  app.get("/attention", async (c) => c.json(await attention(ctx, scopeOf(c))))
 
   app.get("/", async (c) => {
-    const rows = await ctx.db.select().from(instances).where(activeOnly)
+    const { admin, reach } = scopeOf(c)
+    const rows = await ctx.db
+      .select()
+      .from(instances)
+      .where(and(activeOnly, inReach(instances.id, reach)))
     const now = await currentHealth(ctx, rows)
     const all = rows.map((r) => ({ health: can(r, "health") ? (now.get(r.id)?.health ?? r.health) : null }))
-    const open = await openProblemCount(ctx)
+    const open = await openProblemCount(ctx, { reach })
     const [lastBackup] = await ctx.db
       .select({ at: backupRuns.finishedAt })
       .from(backupRuns)
-      .where(inArray(backupRuns.status, ["ok", "partial"]))
+      .where(
+        and(
+          inArray(backupRuns.status, ["ok", "partial"]),
+          admin ? undefined : isNotNull(backupRuns.instanceId),
+          inReach(backupRuns.instanceId, reach),
+        ),
+      )
       .orderBy(desc(backupRuns.finishedAt))
       .limit(1)
     return c.json({

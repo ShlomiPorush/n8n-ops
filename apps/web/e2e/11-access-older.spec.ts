@@ -16,8 +16,9 @@ test.beforeAll(async ({ browser }) => {
   if (!databaseUrl) throw new Error("E2E_DATABASE_URL is required (scripts/verify.sh sets it)")
   sql = postgres(databaseUrl, { max: 1, onnotice: () => {} })
   await removeFixture()
-  const [token] = await sql`insert into api_tokens (name, kind, prefix, token_hash, can_request_access)
-    values (${tokenName}, 'rest', 'nops_r', ${`e2e-${randomSecret()}`}, true) returning id`
+  const [token] = await sql`insert into api_tokens (user_id, name, kind, prefix, token_hash, can_request_access)
+    select id, ${tokenName}, 'rest', 'nops_r', ${`e2e-${randomSecret()}`}, true
+    from auth_user where role = 'admin' order by created_at limit 1 returning id`
   await sql`insert into access_requests
       (token_id, reason, requested_minutes, minutes, status, created_at, decide_by, decided_at, ended_at)
     select ${token?.id}, 'E2E older request ' || g, 30, 30, 'released',

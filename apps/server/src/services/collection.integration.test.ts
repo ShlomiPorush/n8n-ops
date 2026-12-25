@@ -265,7 +265,7 @@ describe("the agents' answer", () => {
       .update(instances)
       .set({ queueMode: true, health: "down", lastKnownHealth: "down" })
       .where(eq(instances.id, rows[0]?.id ?? ""))
-    expect(await agentQueues(ctx)).toEqual([
+    expect(await agentQueues(ctx, { admin: true, reach: null })).toEqual([
       expect.objectContaining({
         name: "alpha",
         health: "unknown",

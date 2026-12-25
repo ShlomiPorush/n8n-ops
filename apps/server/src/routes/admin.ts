@@ -4,12 +4,19 @@ import { and, desc, eq, isNull, lt, ne } from "drizzle-orm"
 import { type Context, Hono } from "hono"
 import { z } from "zod"
 import { type Ctx, changed } from "../context.ts"
-import { apiTokens, auditLog } from "../db/schema.ts"
-import { requireUser } from "../http/middleware.ts"
+import { apiTokens, auditLog, session, user } from "../db/schema.ts"
+import {
+  forbiddenAnswer,
+  ownerMayRequestAccess,
+  ownerMayUseAgents,
+  requireUser,
+  roleMayRequestAccess,
+} from "../http/middleware.ts"
 import { fromOwnPage } from "../http/origin.ts"
 import { actorName, type Env } from "../http/types.ts"
 import { newToken, sha256 } from "../lib/crypto.ts"
-import { issuerProblem } from "../oauth/agents.ts"
+import { issuerOf, issuerProblem } from "../oauth/agents.ts"
+import { gateShared } from "../oauth/gate.ts"
 import { revokeAccessOfToken } from "../services/access.ts"
 import {
   compactStatus,
@@ -51,13 +58,19 @@ export function adminRoutes(ctx: Ctx) {
     return c.text(key)
   })
 
+  const ownedBy = (c: Context<Env>) => {
+    const actor = c.get("actor")
+    return actor.kind === "user" && actor.role !== "admin" ? eq(apiTokens.userId, actor.id) : undefined
+  }
+
   app.get("/tokens", async (c) => {
     const rows = await ctx.db
-      .select()
+      .select({ token: apiTokens, owner: user.username })
       .from(apiTokens)
-      .where(isNull(apiTokens.revokedAt))
+      .innerJoin(user, eq(user.id, apiTokens.userId))
+      .where(and(isNull(apiTokens.revokedAt), ownedBy(c)))
       .orderBy(desc(apiTokens.createdAt))
-    return c.json(rows.map(({ tokenHash: _hash, grantId: _grant, ...rest }) => rest))
+    return c.json(rows.map(({ token: { tokenHash: _hash, grantId: _grant, ...rest }, owner }) => ({ ...rest, owner })))
   })
 
   app.post("/tokens", async (c) => {
@@ -69,25 +82,39 @@ export function adminRoutes(ctx: Ctx) {
       })
       .safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) return c.json({ error: "invalid", issues: parsed.error.issues }, 400)
+    const actor = c.get("actor")
+    if (actor.kind !== "user") return c.json({ error: "unauthorized" }, 401)
     const token = newToken(parsed.data.kind === "mcp" ? "nops_mcp" : "nops_api")
-    const [row] = await ctx.db
-      .insert(apiTokens)
-      .values({ ...parsed.data, prefix: token.slice(0, 13), tokenHash: sha256(token) })
-      .returning({ id: apiTokens.id })
+    const row = await ctx.db.transaction(async (tx) => {
+      await gateShared(tx)
+      const [owner] = await tx
+        .select({ role: user.role, banned: user.banned, twoFactorEnabled: user.twoFactorEnabled })
+        .from(user)
+        .innerJoin(session, eq(session.userId, user.id))
+        .where(and(eq(user.id, actor.id), eq(session.id, actor.sessionId), isNull(session.endedReason)))
+      if (!owner || !(parsed.data.canRequestAccess ? ownerMayRequestAccess(owner) : ownerMayUseAgents(owner)))
+        return null
+      const [made] = await tx
+        .insert(apiTokens)
+        .values({ ...parsed.data, prefix: token.slice(0, 13), tokenHash: sha256(token), userId: actor.id })
+        .returning({ id: apiTokens.id })
+      return made ?? null
+    })
+    if (!row) return c.json(forbiddenAnswer, 403)
     await ctx.audit({
       actor: actorName(c.get("actor")),
       action: "API token created",
       target: `${parsed.data.name} (${parsed.data.kind}${parsed.data.canRequestAccess ? ", may request instance access" : ""})`,
       via: "web",
     })
-    return c.json({ id: row?.id, token })
+    return c.json({ id: row.id, token })
   })
 
   app.delete("/tokens/:id", async (c) => {
     const [agent] = await ctx.db
       .select({ id: apiTokens.id })
       .from(apiTokens)
-      .where(and(eq(apiTokens.id, c.req.param("id")), eq(apiTokens.kind, "agent")))
+      .where(and(eq(apiTokens.id, c.req.param("id")), eq(apiTokens.kind, "agent"), ownedBy(c)))
     if (agent) {
       const ended = await ctx.agents?.end({ id: agent.id }, "revoked", { by: actorName(c.get("actor")), via: "web" })
       return ended ? c.json({ ok: true }) : c.json({ error: "not_found" }, 404)
@@ -97,7 +124,14 @@ export function adminRoutes(ctx: Ctx) {
       const [revoked] = await tx
         .update(apiTokens)
         .set({ revokedAt: new Date() })
-        .where(and(eq(apiTokens.id, c.req.param("id")), isNull(apiTokens.revokedAt), ne(apiTokens.kind, "agent")))
+        .where(
+          and(
+            eq(apiTokens.id, c.req.param("id")),
+            isNull(apiTokens.revokedAt),
+            ne(apiTokens.kind, "agent"),
+            ownedBy(c),
+          ),
+        )
         .returning({ id: apiTokens.id, name: apiTokens.name })
       if (!revoked) return null
       await ctx.audit({ actor: who.by, action: "API token revoked", target: revoked.name, via: "web" }, tx)
@@ -110,8 +144,15 @@ export function adminRoutes(ctx: Ctx) {
   })
 
   app.get("/agents", async (c) => {
-    const { publicUrl } = await ctx.settings.get("general")
-    return c.json({ problem: issuerProblem(publicUrl), skillServed: Boolean(ctx.agents?.skillVersion) })
+    const [{ publicUrl }, { enabled }] = await Promise.all([ctx.settings.get("general"), ctx.settings.get("agents")])
+    const actor = c.get("actor")
+    return c.json({
+      enabled,
+      base: issuerOf(publicUrl) ?? "",
+      problem: issuerProblem(publicUrl),
+      skillServed: Boolean(ctx.agents?.skillVersion),
+      mayRequestAccess: actor.kind === "user" && roleMayRequestAccess(actor.role),
+    })
   })
 
   app.post("/agents/disconnect-all", async (c) => {

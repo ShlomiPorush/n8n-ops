@@ -17,8 +17,10 @@ import { causeFields } from "./cause.ts"
 import { telegramTarget } from "./draft-tests.ts"
 import { can } from "./instances.ts"
 import type { DbLike } from "./problems.ts"
-import { applyProblemAction, problemStatus } from "./problems.ts"
+import { applyProblemAction, OutOfReachError, problemStatus } from "./problems.ts"
+import { UsersBusyError } from "./reach.ts"
 import { clip, html, type InlineButton, isMessageGone, Telegram, TelegramError, TelegramHtml } from "./telegram.ts"
+import { linkedPresser } from "./telegram-link.ts"
 
 type AffectedRow = typeof affectedWorkflows.$inferSelect
 type GroupRow = typeof alertGroups.$inferSelect
@@ -538,19 +540,37 @@ export async function handleTelegramCallback(ctx: Ctx, update: CallbackUpdate): 
     return true
   }
   const { problemId } = known
-  const who = cb.from?.username ? `@${cb.from.username}` : (cb.from?.first_name ?? "someone")
+  const presser = await linkedPresser(ctx, cb.from?.id)
+  if (!presser) {
+    await answer("Link your Telegram on your n8n-ops Account page to use these buttons.")
+    return true
+  }
+  if (!presser.mayAct) {
+    await answer("Your role does not allow this. Ask an admin.")
+    return true
+  }
+  const who = presser.username
   let acted: Awaited<ReturnType<typeof applyProblemAction>>
   try {
     acted = await applyProblemAction(ctx, problemId, action === "r" ? "resolve" : "mute", {
       fromMessage: true,
       muteHours: 24,
       audit: {
-        actor: `telegram:${who}`,
+        actor: who,
         action: action === "r" ? "Problem resolved" : "Problem muted for 24 hours",
         via: "telegram",
       },
+      reach: { user: presser.id },
     })
   } catch (error) {
+    if (error instanceof OutOfReachError) {
+      await answer("This problem also affects instances you cannot reach. Open n8n-ops to act on your own workflows.")
+      return true
+    }
+    if (error instanceof UsersBusyError) {
+      await answer("n8n-ops is saving a change to users. Press again in a moment.")
+      return true
+    }
     await answer("n8n-ops could not save this. Press again, or open n8n-ops.")
     throw error
   }

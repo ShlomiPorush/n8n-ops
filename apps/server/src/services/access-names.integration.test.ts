@@ -8,7 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { Ctx } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
 import { accessRequestInstances, accessRequests, apiTokens, instances, workflows } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createSecrets } from "../lib/crypto.ts"
+import { createSettings } from "../lib/settings.ts"
 import { getAccess, requestAccess, workflowNamesOf } from "./access.ts"
 import type { Instance } from "./instances.ts"
 
@@ -34,7 +36,11 @@ beforeAll(async () => {
   url.pathname = `/${dbName}`
   database = createDatabase(url.toString())
   await database.migrate(join(import.meta.dirname, "../../drizzle"))
-  ctx = { db: database.db, secrets: createSecrets(randomBytes(32)) } as unknown as Ctx
+  ctx = {
+    db: database.db,
+    secrets: createSecrets(randomBytes(32)),
+    settings: createSettings(database.db),
+  } as unknown as Ctx
   server = createServer((req, res) => {
     const match = /^\/api\/v1\/workflows\/([^/?]+)$/.exec(req.url ?? "")
     const id = match?.[1] ? decodeURIComponent(match[1]) : ""
@@ -51,7 +57,14 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   const [token] = await database.db
     .insert(apiTokens)
-    .values({ name: "names-bot", kind: "rest", prefix: "nops_n", tokenHash: "names-1", canRequestAccess: true })
+    .values({
+      userId: await tokenOwner(database.db),
+      name: "names-bot",
+      kind: "rest",
+      prefix: "nops_n",
+      tokenHash: "names-1",
+      canRequestAccess: true,
+    })
     .returning()
   if (!token) throw new Error("no token")
   tokenId = token.id
@@ -166,12 +179,14 @@ describe("workflow names on access requests", () => {
     ])
     const stored = await request(i.id, ["wf-deleted", "__proto__"], odd)
     await ctx.db.delete(workflows).where(eq(workflows.workflowId, "wf-deleted"))
-    const shown = (await getAccess(ctx, stored))?.instances[0]?.workflowNames
+    const shown = (await getAccess(ctx, stored, { userId: "", act: null }))?.instances[0]?.workflowNames
     expect(shown).toEqual(odd)
     expect(shown && Object.hasOwn(shown, "__proto__")).toBe(true)
 
     const older = await request(i.id, ["wf-older", "wf-unknown", "toString"], {})
-    expect((await getAccess(ctx, older))?.instances[0]?.workflowNames).toEqual({ "wf-older": "From the map" })
+    expect((await getAccess(ctx, older, { userId: "", act: null }))?.instances[0]?.workflowNames).toEqual({
+      "wf-older": "From the map",
+    })
   })
 
   it("refuses a second request of the same agent while its first is being made", async () => {
@@ -180,10 +195,10 @@ describe("workflow names on access requests", () => {
       minutes: 5,
       instances: [{ instance: "no-such-instance", scopes: ["workflow:read"] }],
     }
-    const first = requestAccess(ctx, tokenId, input)
-    const second = requestAccess(ctx, tokenId, input)
+    const first = requestAccess(ctx, tokenId, input, null)
+    const second = requestAccess(ctx, tokenId, input, null)
     await expect(second).rejects.toMatchObject({ code: "request_in_progress" })
     await expect(first).rejects.toMatchObject({ code: "unknown_instance" })
-    await expect(requestAccess(ctx, tokenId, input)).rejects.toMatchObject({ code: "unknown_instance" })
+    await expect(requestAccess(ctx, tokenId, input, null)).rejects.toMatchObject({ code: "unknown_instance" })
   })
 })

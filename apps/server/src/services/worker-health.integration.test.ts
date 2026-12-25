@@ -16,6 +16,7 @@ import {
   workerOffline,
   workers,
 } from "../db/schema.ts"
+import { tokenOwner } from "../db/token-owner.ts"
 import { createAudit } from "../lib/audit.ts"
 import { sha256 } from "../lib/crypto.ts"
 import { createSettings } from "../lib/settings.ts"
@@ -463,13 +464,21 @@ describe("the read", () => {
       .values({ name: "n8n-a", baseUrl: "https://a.example.com", apiKeyEnc: "v1:x:y:z", workerId: a.id })
       .returning()
     const token = `n8nops_rest_${randomBytes(16).toString("hex")}`
-    await ctx.db
-      .insert(apiTokens)
-      .values({ name: "test", kind: "rest", prefix: token.slice(0, 12), tokenHash: sha256(token) })
+    await ctx.db.insert(apiTokens).values({
+      userId: await tokenOwner(ctx.db),
+      name: "test",
+      kind: "rest",
+      prefix: token.slice(0, 12),
+      tokenHash: sha256(token),
+    })
     const mcp = `n8nops_mcp_${randomBytes(16).toString("hex")}`
-    await ctx.db
-      .insert(apiTokens)
-      .values({ name: "mcp", kind: "mcp", prefix: mcp.slice(0, 12), tokenHash: sha256(mcp) })
+    await ctx.db.insert(apiTokens).values({
+      userId: await tokenOwner(ctx.db),
+      name: "mcp",
+      kind: "mcp",
+      prefix: mcp.slice(0, 12),
+      tokenHash: sha256(mcp),
+    })
     const get = (path: string, bearer = token) =>
       restRoutes(ctx).request(path, { headers: { authorization: `Bearer ${bearer}` } })
 

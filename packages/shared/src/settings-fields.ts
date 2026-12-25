@@ -58,7 +58,6 @@ export const settingLabels = {
     notifyTelegram: "Send requests to Telegram",
     notifyEmail: "Email requests",
     defaultNotify: "Default channels",
-    telegramApprovers: "Who may approve in Telegram",
   },
   agents: {
     enabled: "Agents can connect",
@@ -93,9 +92,6 @@ const emailPattern = new RegExp(String.raw`^[^\s@<>()[\],;:"]+@${label}(\.${labe
 
 export const isEmailAddress = (value: string): boolean => emailPattern.test(value)
 
-export const isTelegramUser = (value: string): boolean =>
-  /^\d{1,20}$/.test(value) || /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(value)
-
 export const isTelegramChat = (value: string): boolean =>
   /^-?\d{1,20}$/.test(value) || /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(value)
 
@@ -119,21 +115,14 @@ export const accessChannels = ["telegram", "email"] as const
 export type AccessChannel = (typeof accessChannels)[number]
 export const accessChannelLabels: Record<AccessChannel, string> = { telegram: "Telegram", email: "Email" }
 
-export type ValueKind =
-  | "emails"
-  | "telegram-users"
-  | "telegram-chat"
-  | "time"
-  | "web-address"
-  | "from-address"
-  | "channels"
+export type ValueKind = "emails" | "telegram-chat" | "time" | "web-address" | "from-address" | "channels"
 
 export const settingKinds: Record<string, Record<string, ValueKind>> = {
   general: { publicUrl: "web-address" },
   telegram: { chatId: "telegram-chat" },
   email: { recipients: "emails", from: "from-address", dailyTime: "time", weeklyTime: "time" },
   defaults: { backupTime: "time" },
-  access: { telegramApprovers: "telegram-users", defaultNotify: "channels" },
+  access: { defaultNotify: "channels" },
 }
 
 const quoted = (entries: string[]) => {
@@ -155,11 +144,9 @@ export function valueProblem(kind: ValueKind, value: unknown): string | null {
       ? null
       : `choose at least one of ${accessChannels.map((c) => accessChannelLabels[c]).join(" and ")}`
   }
-  if (kind === "emails" || kind === "telegram-users") {
+  if (kind === "emails") {
     const entries = Array.isArray(value) ? value.map((v) => String(v).trim()).filter(Boolean) : []
-    return kind === "emails"
-      ? listProblem(entries, isEmailAddress, "an email address", "email addresses")
-      : listProblem(entries, isTelegramUser, "a Telegram user ID or @username", "Telegram user IDs or @usernames")
+    return listProblem(entries, isEmailAddress, "an email address", "email addresses")
   }
   const text = String(value ?? "").trim()
   if (kind === "time") return isClockTime(text) ? null : "use a 24-hour time as HH:MM, for example 07:30"

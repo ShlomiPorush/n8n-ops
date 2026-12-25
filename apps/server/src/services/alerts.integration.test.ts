@@ -8,7 +8,20 @@ import postgres from "postgres"
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Ctx, Logger } from "../context.ts"
 import { createDatabase, type Database } from "../db/client.ts"
-import { affectedWorkflows, alertGroups, alertOutbox, instances, problems, workflows } from "../db/schema.ts"
+import {
+  affectedWorkflows,
+  alertGroups,
+  alertOutbox,
+  instances,
+  problems,
+  type Role,
+  telegramLinkCodes,
+  user,
+  userAccess,
+  userInstances,
+  userTelegram,
+  workflows,
+} from "../db/schema.ts"
 import { createSecrets, sha256 } from "../lib/crypto.ts"
 import { createSettings, type TelegramRoute } from "../lib/settings.ts"
 import {
@@ -22,7 +35,16 @@ import {
   syncTelegramWebhook,
 } from "./alerts.ts"
 import { mergeProblems, splitAffectedWorkflow } from "./problems.ts"
+import { everything } from "./reach.ts"
 import { html } from "./telegram.ts"
+import {
+  confirmTelegramLink,
+  declineTelegramLink,
+  handleTelegramMessage,
+  startTelegramLink,
+  TelegramLinkError,
+  telegramLinkState,
+} from "./telegram-link.ts"
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
@@ -90,6 +112,7 @@ function botApi() {
     if (method === "editMessageText" && goneMessages.has(body.message_id as number))
       return answer({ ok: false, error_code: 400, description: "Bad Request: message to edit not found" })
     if (method === "sendMessage") return answer({ ok: true, result: { message_id: nextId++ } })
+    if (method === "getMe") return answer({ ok: true, result: { username: "ops_bot" } })
     if (method === "setWebhook") webhookUrl = String(body.url)
     if (method === "getWebhookInfo")
       return answer({ ok: true, result: { url: webhookUrl, last_error_date: lastErrorDate } })
@@ -175,6 +198,23 @@ async function setup(
     .values({ name: "beta", baseUrl: "http://n8n-b:5678", apiKeyEnc: "x" })
     .returning()
   if (!a || !b) throw new Error("no instances")
+  const link = async (telegramUserId: number, name: string, role: Role, reach: string[] | null = null) => {
+    const id = randomBytes(8).toString("hex")
+    await d.db.insert(user).values({
+      id,
+      name,
+      email: `${id}@example.com`,
+      username: name,
+      displayUsername: name,
+      role,
+      twoFactorEnabled: true,
+    })
+    await d.db.insert(userAccess).values({ userId: id, allInstances: reach === null })
+    for (const instanceId of reach ?? []) await d.db.insert(userInstances).values({ userId: id, instanceId })
+    await d.db.insert(userTelegram).values({ userId: id, telegramUserId, telegramName: `@${name}` })
+    return id
+  }
+  await link(1, "ops", "admin")
   let n = 0
   const problem = async (instanceId: string, workflowName: string, errorMessage = "connect ECONNREFUSED") => {
     n++
@@ -209,7 +249,7 @@ async function setup(
   }
   const enqueue = async (p: typeof affectedWorkflows.$inferSelect, reason: ProblemAlertReason = "new") =>
     enqueueProblemAlert(ctx, d.db, p, reason, await problemAlertSettings(ctx))
-  return { ctx, db: d.db, a, b, problem, enqueue, warnings, dispatch }
+  return { ctx, db: d.db, a, b, problem, enqueue, warnings, dispatch, link }
 }
 
 const press = (group: typeof alertGroups.$inferSelect | undefined, action: "r" | "m") => ({
@@ -314,7 +354,7 @@ describe("Telegram forum topics", () => {
     })
     expect(handled).toBe(true)
     const pressed = bot.edits().at(-1)
-    expect(String(pressed?.body.text)).toMatch(/^<i>Topic 42 was not found[\s\S]*Resolved by @ops/)
+    expect(String(pressed?.body.text)).toMatch(/^<i>Topic 42 was not found[\s\S]*Resolved by ops/)
     expect(bot.calls.filter((c) => c.method === "answerCallbackQuery")).toHaveLength(1)
   })
 
@@ -436,7 +476,7 @@ describe("Telegram forum topics", () => {
     await Promise.all([press, dispatching])
     const shown = String(bot.applied.at(-1)?.body.text)
     expect(shown).toContain("Import leads")
-    expect(shown).toContain("Resolved by @ops")
+    expect(shown).toContain("Resolved by ops")
   })
 
   it("never says a press was done when it could not be saved", async () => {
@@ -466,7 +506,7 @@ describe("Telegram forum topics", () => {
     bot.failNextCalls(1)
     await handleTelegramCallback(t.ctx, press(group, "r")).catch(() => {})
     expect((await t.db.select().from(affectedWorkflows)).map((r) => r.status)).toEqual(["resolved"])
-    expect(String(bot.applied.at(-1)?.body.text)).toContain("Resolved by @ops")
+    expect(String(bot.applied.at(-1)?.body.text)).toContain("Resolved by ops")
   })
 
   it.each([
@@ -482,7 +522,7 @@ describe("Telegram forum topics", () => {
     await handleTelegramCallback(t.ctx, press(group, pressed))
     const answers = bot.calls.filter((c) => c.method === "answerCallbackQuery").map((c) => c.body.text)
     expect(answers).toEqual([`This problem is already ${status}.`])
-    expect(String(bot.applied.at(-1)?.body.text)).not.toContain("by @ops")
+    expect(String(bot.applied.at(-1)?.body.text)).not.toContain("by ops")
   })
 
   it("shows the last of two presses, also when Telegram answers the first late", async () => {
@@ -508,7 +548,7 @@ describe("Telegram forum topics", () => {
     release()
     await muting
     expect(bot.applied).toHaveLength(2)
-    expect(String(bot.applied[1]?.body.text)).toContain("Resolved by @ops")
+    expect(String(bot.applied[1]?.body.text)).toContain("Resolved by ops")
   })
 
   it("never lets a button press and a new problem overwrite each other's edit", async () => {
@@ -649,7 +689,7 @@ describe("Telegram forum topics", () => {
     await t.enqueue(await t.problem(t.b.id, "Import leads"), "joined")
     await t.dispatch()
     const other = await t.problem(t.a.id, "Update stock", "another error")
-    await mergeProblems(t.ctx, first.problemId, other.problemId)
+    await mergeProblems(t.ctx, first.problemId, other.problemId, { reach: everything })
     const [later] = await t.db.select().from(alertGroups).orderBy(desc(alertGroups.createdAt)).limit(1)
     await handleTelegramCallback(t.ctx, {
       callback_query: {
@@ -661,7 +701,7 @@ describe("Telegram forum topics", () => {
     })
     const pressed = String(bot.edits().at(-1)?.body.text)
     expect(pressed).toContain("<b>Now in 3 workflows</b>")
-    expect(pressed).toContain("Resolved by @ops")
+    expect(pressed).toContain("Resolved by ops")
   })
 
   it("a problem that still fails after its mute gets a new message, also within the edit window", async () => {
@@ -724,7 +764,7 @@ describe("Telegram forum topics", () => {
     await t.enqueue(second)
     await t.dispatch()
     expect(bot.sends()).toHaveLength(1)
-    await splitAffectedWorkflow(t.ctx, first.problemId, second.id)
+    await splitAffectedWorkflow(t.ctx, first.problemId, second.id, { reach: everything })
     await t.enqueue(await t.problem(t.a.id, "Update stock"), "joined")
     await t.dispatch()
     const edited = String(bot.edits().at(-1)?.body.text)
@@ -740,11 +780,102 @@ describe("Telegram forum topics", () => {
     await t.dispatch()
     const second = await t.problem(t.a.id, "Import leads")
     await t.enqueue(second, "joined")
-    await splitAffectedWorkflow(t.ctx, first.problemId, second.id)
+    await splitAffectedWorkflow(t.ctx, first.problemId, second.id, { reach: everything })
     await t.dispatch()
     expect(bot.edits()).toHaveLength(0)
     expect(String(bot.sends().at(-1)?.body.text)).toContain("Import leads")
     const groups = await t.db.select().from(alertGroups)
     expect(new Set(groups.map((g) => g.problemId)).size).toBe(2)
+  })
+})
+
+describe("Telegram buttons for linked users", () => {
+  const pressAs = (t: Awaited<ReturnType<typeof setup>>, from: number, data: string, messageId: number) =>
+    handleTelegramCallback(t.ctx, {
+      callback_query: {
+        id: `cb-${from}`,
+        data,
+        from: { id: from },
+        message: { message_id: messageId, chat: { id: "-100" } },
+      },
+    })
+  const lastAnswer = () => bot.calls.filter((c) => c.method === "answerCallbackQuery").at(-1)?.body.text
+  const statuses = async (t: Awaited<ReturnType<typeof setup>>) =>
+    (await t.db.select({ status: affectedWorkflows.status }).from(affectedWorkflows)).map((r) => r.status)
+
+  it("does nothing for a Telegram account that is not linked, or linked to a viewer", async () => {
+    const t = await setup({ defaultThreadId: 7 })
+    await t.enqueue(await t.problem(t.a.id, "Sync orders"))
+    await t.dispatch()
+    const [group] = await t.db.select().from(alertGroups)
+    await pressAs(t, 99, `r:${group?.id}`, group?.telegramMessageId ?? 0)
+    expect(lastAnswer()).toBe("Link your Telegram on your n8n-ops Account page to use these buttons.")
+    await t.link(5, "vera", "viewer")
+    await pressAs(t, 5, `r:${group?.id}`, group?.telegramMessageId ?? 0)
+    expect(lastAnswer()).toBe("Your role does not allow this. Ask an admin.")
+    expect(await statuses(t)).toEqual(["open"])
+  })
+
+  it("lets an operator act only on problems whose instances they all reach", async () => {
+    const t = await setup({ defaultThreadId: 7 })
+    await t.link(6, "otto", "operator", [t.a.id])
+    await t.enqueue(await t.problem(t.a.id, "Sync orders", "shared failure"))
+    await t.enqueue(await t.problem(t.b.id, "Import leads", "shared failure"))
+    await t.dispatch()
+    const [group] = await t.db.select().from(alertGroups)
+    await pressAs(t, 6, `r:${group?.id}`, group?.telegramMessageId ?? 0)
+    expect(lastAnswer()).toBe(
+      "This problem also affects instances you cannot reach. Open n8n-ops to act on your own workflows.",
+    )
+    expect(await statuses(t)).toEqual(["open", "open"])
+    await t.db.update(userAccess).set({ allInstances: true })
+    await pressAs(t, 6, `r:${group?.id}`, group?.telegramMessageId ?? 0)
+    expect(lastAnswer()).toBe("Marked as resolved")
+    expect(await statuses(t)).toEqual(["resolved", "resolved"])
+  })
+
+  it("links the Telegram account that pressed Start only once its user confirms it in n8n-ops", async () => {
+    const t = await setup({ defaultThreadId: 7 })
+    await t.ctx.settings.set("general", { ...(await t.ctx.settings.get("general")), publicUrl: "https://ops.example" })
+    const id = await t.link(7, "nina", "operator")
+    await t.db.delete(userTelegram).where(eq(userTelegram.userId, id))
+    const nina = { id, username: "nina" }
+    const { url } = await startTelegramLink(t.ctx, id)
+    const code = new URL(url).searchParams.get("start") ?? ""
+    expect(url.startsWith("https://t.me/ops_bot?start=")).toBe(true)
+    const start = (chatType: string, from: number) =>
+      handleTelegramMessage(t.ctx, {
+        message: {
+          text: `/start ${code}`,
+          chat: { id: from, type: chatType },
+          from: { id: from, username: `tg${from}` },
+        },
+      })
+    const linkedTo = async () =>
+      (await t.db.select().from(userTelegram).where(eq(userTelegram.userId, id)))[0]?.telegramUserId ?? null
+    await expect(confirmTelegramLink(t.ctx, nina, 70)).rejects.toThrow(/Start was not pressed/)
+    expect(await start("group", 70)).toBe(false)
+    expect(await start("private", 70)).toBe(true)
+    expect(String(bot.sends().at(-1)?.body.text)).toContain("confirm there")
+    expect(await linkedTo()).toBeNull()
+    expect((await telegramLinkState(t.ctx, id)).pending).toEqual({ name: "@tg70", telegramUserId: 70 })
+    expect(await start("private", 71)).toBe(true)
+    expect(String(bot.sends().at(-1)?.body.text)).toContain("This link has expired")
+    expect((await telegramLinkState(t.ctx, id)).pending).toEqual({ name: "@tg70", telegramUserId: 70 })
+    await expect(confirmTelegramLink(t.ctx, nina, 71)).rejects.toThrow(TelegramLinkError)
+    await declineTelegramLink(t.ctx, id, 71)
+    expect((await telegramLinkState(t.ctx, id)).pending).toEqual({ name: "@tg70", telegramUserId: 70 })
+    await confirmTelegramLink(t.ctx, nina, 70)
+    expect(await linkedTo()).toBe(70)
+    expect(await t.db.select().from(telegramLinkCodes)).toEqual([])
+    expect(String(bot.sends().at(-1)?.body.text)).toContain("linked to the n8n-ops user <b>nina</b>")
+    await expect(confirmTelegramLink(t.ctx, nina, 70)).rejects.toThrow(TelegramLinkError)
+    const again = new URL((await startTelegramLink(t.ctx, id)).url).searchParams.get("start") ?? ""
+    await handleTelegramMessage(t.ctx, {
+      message: { text: `/start ${again}`, chat: { id: 72, type: "private" }, from: { id: 72, username: "tg72" } },
+    })
+    await declineTelegramLink(t.ctx, id, 72)
+    expect((await telegramLinkState(t.ctx, id)).pending).toBeNull()
+    expect(await linkedTo()).toBe(70)
   })
 })

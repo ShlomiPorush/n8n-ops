@@ -25,7 +25,15 @@ function app() {
   })
   const a = new Hono<Env>()
   a.use("*", async (c, next) => {
-    c.set("actor", { kind: "token", id: "t1", name: "t", tokenKind: "rest", canRequestAccess: false, manual: true })
+    c.set("actor", {
+      kind: "token",
+      id: "t1",
+      name: "t",
+      tokenKind: "rest",
+      canRequestAccess: false,
+      manual: true,
+      owner: { id: "u1", role: "admin" },
+    })
     await next()
   })
   a.get("/slow", policy(ctx, route), async (c) => {

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { EventEmitter } from "node:events"
-import { eq } from "drizzle-orm"
+import { and, eq, isNotNull } from "drizzle-orm"
 import { createAuth } from "./auth/auth.ts"
 import { loadConfig } from "./config.ts"
 import type { Ctx } from "./context.ts"
@@ -8,11 +8,11 @@ import { createDatabase } from "./db/client.ts"
 import { account, session, twoFactor, user } from "./db/schema.ts"
 import { createAudit } from "./lib/audit.ts"
 import { loadOrCreateAppKey } from "./lib/crypto.ts"
-import { endEveryConnection } from "./oauth/agents.ts"
+import { resetIdentityOf } from "./oauth/agents.ts"
 
-const command = process.argv[2]
+const [command, wanted] = process.argv.slice(2)
 if (command !== "reset-password") {
-  console.error("Usage: node dist/cli.js reset-password")
+  console.error("Usage: node dist/cli.js reset-password [username]")
   process.exit(2)
 }
 
@@ -22,16 +22,32 @@ const { key } = await loadOrCreateAppKey(config.appKeyPath)
 const auth = createAuth(database.db, key, config.publicUrl)
 const db = database.db
 
-const [u] = await db.select().from(user).limit(1)
-if (!u) {
-  console.error("No account exists yet. Open the web UI to create it.")
+const users = await db
+  .select({ id: user.id, username: user.username, name: user.name })
+  .from(user)
+  .where(wanted ? eq(user.username, wanted.toLowerCase()) : undefined)
+  .limit(2)
+const stop = async (message: string) => {
+  console.error(message)
+  await database.close()
   process.exit(1)
 }
+if (users.length === 0)
+  await stop(wanted ? `No user is named ${wanted}.` : "No account exists yet. Open the web UI to create it.")
+if (users.length > 1) await stop("There are several users. Name one: reset-password <username>")
+const u = users[0] as (typeof users)[number]
+const [credential] = await db
+  .select({ id: account.id })
+  .from(account)
+  .where(and(eq(account.userId, u.id), eq(account.providerId, "credential"), isNotNull(account.password)))
+if (!credential)
+  await stop("This user has not accepted the invite yet. An admin copies a new invite link on the Users page.")
 
 const password = randomBytes(18).toString("base64url")
 const hash = await (await auth.$context).password.hash(password)
 const agentCtx = { db, audit: createAudit(db), events: new EventEmitter() } as unknown as Ctx
-await endEveryConnection(agentCtx, "identity", { by: "operator", via: "cli" }, async (tx) => {
+await db.transaction(async (tx) => {
+  await resetIdentityOf(agentCtx, tx, u.id, { by: "operator", via: "cli" })
   await tx.update(account).set({ password: hash, updatedAt: new Date() }).where(eq(account.userId, u.id))
   await tx.delete(twoFactor).where(eq(twoFactor.userId, u.id))
   await tx.update(user).set({ twoFactorEnabled: false, updatedAt: new Date() }).where(eq(user.id, u.id))

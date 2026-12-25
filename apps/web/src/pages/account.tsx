@@ -16,6 +16,7 @@ import { PasswordInput } from "@/components/ui/password-input"
 import { authClient, authErrorText } from "@/lib/auth-client"
 import { toast } from "@/lib/toast"
 import { PasskeysPanel } from "@/pages/account-passkeys"
+import { TelegramPanel } from "@/pages/account-telegram"
 import { SettingRow } from "@/pages/settings"
 
 export function AccountPage() {
@@ -28,7 +29,7 @@ export function AccountPage() {
   return (
     <Page
       title="Account"
-      description={`Your password, two-factor sign-in and passkeys.${username ? ` Signed in as ${username}.` : ""}`}
+      description={`Your password, two-factor sign-in, passkeys and Telegram.${username ? ` Signed in as ${username}.` : ""}`}
       className="max-w-3xl"
     >
       <Panel>
@@ -49,16 +50,17 @@ export function AccountPage() {
             <KeyRound aria-hidden /> Change password
           </Button>
         </SettingRow>
-        <ForgotPassword />
+        <ForgotPassword username={username} />
       </Panel>
       <PasskeysPanel />
+      <TelegramPanel />
       {changing && <ChangePasswordDialog opener={changeButton} onClose={() => setChanging(false)} />}
       {resetting && <ResetTwoFactorDialog opener={resetButton} onClose={() => setResetting(false)} />}
     </Page>
   )
 }
 
-function ForgotPassword() {
+function ForgotPassword({ username }: { username: string | undefined }) {
   return (
     <details className="group/fold border-t border-line regular:border-t-0">
       <summary className="flex w-full cursor-pointer list-none items-center gap-2 px-pad-x py-3 text-start font-semibold select-none focus-visible:outline-offset-[-2px] regular:py-4 [@media(hover:hover)]:hover:bg-accent [&::-webkit-details-marker]:hidden">
@@ -70,11 +72,14 @@ function ForgotPassword() {
       </summary>
       <div className="grid gap-3 px-pad-x pb-4">
         <p className="max-w-[75ch] text-muted-foreground">
-          Run this on the server, in the n8n-ops folder. It prints a new password, signs out every session and turns
-          two-factor off; you set it up again at the next sign-in. Your passkeys stay, and sign in again once two-factor
-          is set up.
+          Someone with access to the server runs this in the n8n-ops folder. It prints a new password for your account,
+          signs out its sessions and turns two-factor off; you set it up again at the next sign-in. Your passkeys stay,
+          and sign in again once two-factor is set up.
         </p>
-        <Command value="docker compose exec -u node server node dist/cli.js reset-password" label="Copy the command" />
+        <Command
+          value={`docker compose exec -u node server node dist/cli.js reset-password ${username ?? "<username>"}`}
+          label="Copy the command"
+        />
       </div>
     </details>
   )

@@ -11,6 +11,7 @@ import { createAudit } from "../lib/audit.ts"
 import { createSettings } from "../lib/settings.ts"
 import { problemRowsPage } from "./problem-view.ts"
 import { endMutes, housekeeping } from "./problems.ts"
+import { everything } from "./reach.ts"
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL
 if (!adminUrl) throw new Error("MIGRATION_DATABASE_URL is required (scripts/verify.sh sets it)")
@@ -109,7 +110,7 @@ describe("when a row may close by itself", () => {
     expect(await statusOf(unmuted.id)).toBe("muted")
     await endMutes(ctx)
     await database.db.update(affectedWorkflows).set({ status: "open" }).where(eq(affectedWorkflows.id, due.id))
-    const page = await problemRowsPage(ctx, { status: "all" })
+    const page = await problemRowsPage(ctx, { reach: everything, status: "all" })
     const at = (id: string) => page.items.find((r) => r.id === id)?.closesAt?.getTime() ?? null
     expect(at(waiting.id)).toBe(lastSeen.getTime() + 7 * day)
     expect(at(due.id)).toBe(lastSeen.getTime() + 2 * day)

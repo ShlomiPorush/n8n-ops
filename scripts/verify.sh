@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 PROJECT="n8n-ops-verify"
-PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.65.1-noble"
+PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.66.1-noble"
 SFTP_IMAGE="lscr.io/linuxserver/openssh-server:10.3_p1-r1-ls239"
 WEBDAV_IMAGE="rclone/rclone:1.75.2"
 STORES_DONE=0

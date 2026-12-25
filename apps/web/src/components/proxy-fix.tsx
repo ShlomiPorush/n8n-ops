@@ -18,9 +18,7 @@ import { ApiError, api, failureText, refreshAreas, useApiMutation } from "@/lib/
 import { toast } from "@/lib/toast"
 
 export type RuleSource =
-  | { kind: "entered" }
-  | { kind: "main"; instance: string }
-  | { kind: "queue-worker"; instance: string }
+  { kind: "entered" } | { kind: "main"; instance: string } | { kind: "queue-worker"; instance: string }
 
 export type WorkerRule = {
   rule: {

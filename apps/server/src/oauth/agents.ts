@@ -18,16 +18,7 @@ import { servedSkillVersion } from "./skill.ts"
 import { cancelWaiting, deleteGrant, grantAlive, storeAdapter, sweepOrphanGrants, sweepStore } from "./store.ts"
 
 export type EndReason =
-  | "revoked"
-  | "unused"
-  | "cut"
-  | "unfinished"
-  | "address"
-  | "all"
-  | "off"
-  | "identity"
-  | "account"
-  | "rights"
+  "revoked" | "unused" | "cut" | "unfinished" | "address" | "all" | "off" | "identity" | "account" | "rights"
 const endText: Record<EndReason, string> = {
   rights: "the account that approved it was disabled or lost the rights",
   revoked: "revoked",

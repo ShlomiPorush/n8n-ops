@@ -222,8 +222,7 @@ if (!active.value) { out.active = false; done() }
 `}`
 
 export type InsideOutcome =
-  | { kind: "report"; report: Record<string, unknown> }
-  | { kind: "fallback"; reason: string; refusal?: Refusal }
+  { kind: "report"; report: Record<string, unknown> } | { kind: "fallback"; reason: string; refusal?: Refusal }
 
 export function metricsText(metrics: MainCheckOutput["metrics"]): string | undefined {
   switch (metrics?.state) {

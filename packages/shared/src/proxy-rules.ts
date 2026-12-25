@@ -27,9 +27,7 @@ export function proxyLines(rules: { get: string; post: string }): string {
 }
 
 export type RuleSource =
-  | { kind: "entered" }
-  | { kind: "main"; instance: string }
-  | { kind: "queue-worker"; instance: string }
+  { kind: "entered" } | { kind: "main"; instance: string } | { kind: "queue-worker"; instance: string }
 
 export type RuleEntry = {
   name: string

@@ -52,13 +52,7 @@ const KEY = randomBytes(24).toString("hex")
 const SECRET = randomBytes(12).toString("hex")
 
 type Behaviour =
-  | "ok"
-  | "saveThenFail"
-  | "dropWithoutSave"
-  | "dropAfterSave"
-  | "refuse"
-  | "unpublish"
-  | "refuseUnpublished"
+  "ok" | "saveThenFail" | "dropWithoutSave" | "dropAfterSave" | "refuse" | "unpublish" | "refuseUnpublished"
 type Stored = { id: string; name: string; type: string; createdAt: string; data?: unknown }
 const n8n = {
   credentials: [] as Stored[],

@@ -9,12 +9,12 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.5",
     "esbuild": "0.28.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "dependencies": {
     "@n8n-ops/shared": "workspace:*",
-    "age-encryption": "0.3.1"
+    "age-encryption": "0.4.0"
   }
 }

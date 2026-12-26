@@ -26,6 +26,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { currentParams } from "@/lib/address"
 import { ApiError, api, describeError, queryClient, refreshAreas, useApi } from "@/lib/api"
 import {
   badgesOf,
@@ -236,18 +237,13 @@ function ExistingSetup({ id }: { id: string }) {
 
   const go = (step: StepKey, more: Record<string, string | null> = {}) => {
     setTaken((t) => (t.includes(step) ? t : [...t, step]))
-    setParams(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        next.set("step", step)
-        for (const [k, v] of Object.entries(more)) {
-          if (v === null) next.delete(k)
-          else next.set(k, v)
-        }
-        return next
-      },
-      { replace: true },
-    )
+    const next = currentParams()
+    next.set("step", step)
+    for (const [k, v] of Object.entries(more)) {
+      if (v === null) next.delete(k)
+      else next.set(k, v)
+    }
+    setParams(next, { replace: true })
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: pins the step once the setup has been read
   useEffect(() => {

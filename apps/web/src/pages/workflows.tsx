@@ -46,6 +46,7 @@ import {
 import { FieldError } from "@/components/ui/field"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useSort } from "@/components/ui/table"
 import { Tip } from "@/components/ui/tooltip"
+import { currentParams } from "@/lib/address"
 import { api, describeError, queryClient, useApi, useApiMutation } from "@/lib/api"
 import { activeWith, type PickedInstance } from "@/lib/instance-setup"
 import { loadView } from "@/lib/load-state"
@@ -121,7 +122,7 @@ export function WorkflowsPage() {
   const q = params.get("q") ?? ""
   const instance = params.get("instance") ?? "all"
   const setParam = (k: string, v: string) => {
-    const next = new URLSearchParams(params)
+    const next = currentParams()
     if (v && !(k === "instance" && v === "all")) next.set(k, v)
     else next.delete(k)
     setParams(next, { replace: true })

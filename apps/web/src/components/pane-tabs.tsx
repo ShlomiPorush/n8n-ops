@@ -1,11 +1,12 @@
 import type { LucideIcon } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react"
 import { createPortal } from "react-dom"
-import { useSearchParams } from "react-router"
+import { useLocation, useSearchParams } from "react-router"
 import { useCrumb } from "@/app/chrome"
 import { usePaneNav } from "@/components/list-panel"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { currentParams, isCurrentAddress } from "@/lib/address"
 import { n } from "@/lib/numbers"
 import { useOverlaysHeld } from "@/lib/overlay-history"
 import { scrollerFor } from "@/lib/scroller"
@@ -21,13 +22,12 @@ export function withoutTab(params: URLSearchParams): string {
 export function usePaneTab(first: string): [requested: string | null, show: (tab: string) => void] {
   const [params, setParams] = useSearchParams()
   const show = useCallback(
-    (tab: string) =>
-      setParams((prev) => {
-        const p = new URLSearchParams(prev)
-        if (tab === first) p.delete("tab")
-        else p.set("tab", tab)
-        return p
-      }),
+    (tab: string) => {
+      const p = currentParams()
+      if (tab === first) p.delete("tab")
+      else p.set("tab", tab)
+      setParams(p)
+    },
     [setParams, first],
   )
   return [params.get("tab"), show]
@@ -84,10 +84,11 @@ export function PaneTabs({
   const list = useRef<HTMLDivElement | null>(null)
   const stuck = useRef<HTMLDivElement | null>(null)
 
+  const address = useLocation()
   const [, setParams] = useSearchParams()
   const held = useOverlaysHeld()
   useEffect(() => {
-    if (held || value === null || (value === active && value !== first)) return
+    if (held || value === null || (value === active && value !== first) || !isCurrentAddress(address)) return
     setParams(
       (prev) => {
         const p = new URLSearchParams(prev)
@@ -96,7 +97,7 @@ export function PaneTabs({
       },
       { replace: true },
     )
-  }, [held, value, active, first, setParams])
+  }, [held, value, active, first, address, setParams])
 
   useCrumb(active !== first ? (items.find((t) => t.value === active)?.label ?? null) : null)
 

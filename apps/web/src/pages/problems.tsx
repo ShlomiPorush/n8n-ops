@@ -21,7 +21,7 @@ import {
   Split as SplitIcon,
 } from "lucide-react"
 import { Fragment, useEffect, useRef, useState } from "react"
-import { Link, useNavigate, useParams, useSearchParams } from "react-router"
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 import { useCrumb } from "@/app/chrome"
 import { FieldPicker } from "@/components/field-picker"
 import { FilterBar, Picker, SearchBox } from "@/components/filter-bar"
@@ -84,6 +84,7 @@ import {
   useSort,
   useSortOrder,
 } from "@/components/ui/table"
+import { currentParams, isCurrentAddress } from "@/lib/address"
 import { ApiError, api, useApi, useApiMutation } from "@/lib/api"
 import { loadView } from "@/lib/load-state"
 import { useRights } from "@/lib/me"
@@ -508,7 +509,7 @@ export function ProblemsPage() {
   const sort = useProblemsSort(rows.data?.items ?? [], shownOrder)
   const instances = useApi<{ instances: { id: string; name: string }[] }>("/instances")
   const setParam = (k: string, v: string) => {
-    const next = new URLSearchParams(params)
+    const next = currentParams()
     if (v && !(k === "instance" && v === "all")) next.set(k, v)
     else next.delete(k)
     if (k === "status") next.delete("section")
@@ -523,7 +524,7 @@ export function ProblemsPage() {
   }
   const listSearch = withoutTab(params)
   const at = (pid: string, workflow?: string) => problemPath(pid, listSearch, workflow)
-  const open = (pid: string, workflow?: string) => navigate(at(pid, workflow))
+  const open = (pid: string, workflow?: string) => navigate(problemPath(pid, withoutTab(currentParams()), workflow))
   const shown = rows.data?.items.length
   const total = rows.data?.total ?? 0
   const filtered = instance !== "all" || q !== "" || section !== null
@@ -580,7 +581,7 @@ export function ProblemsPage() {
         onClear={
           filtered
             ? () => {
-                const next = new URLSearchParams(params)
+                const next = currentParams()
                 next.delete("instance")
                 next.delete("q")
                 next.delete("section")
@@ -670,6 +671,7 @@ const kpisInPane = cn(
 const clipped = (text: string, max = 60) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
 export function ProblemDetail({ id }: { id: string }) {
+  const address = useLocation()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const workflow = params.get("workflow")
@@ -703,15 +705,15 @@ export function ProblemDetail({ id }: { id: string }) {
   const canonical = detail.data?.id
   const chosen = detail.data?.selected.id
   useEffect(() => {
-    if (!canonical || canonical === id) return
+    if (!canonical || canonical === id || !isCurrentAddress(address)) return
     const wasWorkflow = detail.data?.affectedWorkflows.some((a) => a.id === id)
     navigate(problemPath(canonical, params.toString(), wasWorkflow ? chosen : (workflow ?? undefined)), {
       replace: true,
     })
-  }, [canonical, chosen, id, navigate, params, workflow, detail.data])
+  }, [canonical, chosen, id, navigate, address, params, workflow, detail.data])
   const gone = detail.error instanceof ApiError && detail.error.status === 404
   useEffect(() => {
-    if (!gone || !workflow) return
+    if (!gone || !workflow || !isCurrentAddress(address)) return
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev)
@@ -720,7 +722,7 @@ export function ProblemDetail({ id }: { id: string }) {
       },
       { replace: true },
     )
-  }, [gone, workflow, setParams])
+  }, [gone, workflow, address, setParams])
   const [merging, setMerging] = useState(false)
   const more = useRef<HTMLButtonElement>(null)
   const named = () => (detail.data ? clipped(problemTitle(detail.data)) : "the problem")
@@ -742,13 +744,12 @@ export function ProblemDetail({ id }: { id: string }) {
   const s = p.selected
   const first = s.nodeInput[0]
   const latest = s.occurrences[0]
-  const choose = (aw: string) =>
-    setParams((prev) => {
-      const next = new URLSearchParams(prev)
-      next.set("workflow", aw)
-      next.set("tab", "overview")
-      return next
-    })
+  const choose = (aw: string) => {
+    const next = currentParams()
+    next.set("workflow", aw)
+    next.set("tab", "overview")
+    setParams(next)
+  }
 
   const tabs: PaneTabItem[] = [
     ...(single
@@ -1256,12 +1257,10 @@ function WorkflowActions({ problem, row }: { problem: ProblemDetailData; row: Af
   const run = (action: () => Promise<unknown>) => () => void action().catch(() => {})
   const splitOff = async () => {
     await split.mutateAsync()
-    setParams((prev) => {
-      if (prev.get("workflow") !== row.id) return prev
-      const next = new URLSearchParams(prev)
-      next.delete("workflow")
-      return next
-    })
+    const next = currentParams()
+    if (next.get("workflow") !== row.id) return
+    next.delete("workflow")
+    setParams(next)
   }
   return (
     <DropdownMenu modal={false}>

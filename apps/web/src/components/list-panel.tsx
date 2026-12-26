@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { useIsMobile, useMediaQuery } from "@/hooks/use-mobile"
+import { isCurrentAddress } from "@/lib/address"
 import { SPLIT_QUERY } from "@/lib/behavior"
 
 const ITEMS_BELOW = 560
@@ -32,7 +33,7 @@ export function ListWithPanel({
   const phone = useIsMobile()
   const [nav, setNav] = useState<HTMLDivElement | null>(null)
   const navigate = useNavigate()
-  const { pathname, search, hash } = useLocation()
+  const address = useLocation()
   const listRef = useRef<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
 
@@ -51,9 +52,7 @@ export function ListWithPanel({
   }, [])
 
   useEffect(() => {
-    if (!wide || panel) return
-    const { location } = window
-    if (location.pathname !== pathname || location.search !== search || location.hash !== hash) return
+    if (!wide || panel || !isCurrentAddress(address)) return
     const first = listRef.current?.querySelector<HTMLElement>("[data-href]")?.dataset.href
     if (first) navigate(first, { replace: true })
   })
@@ -123,7 +122,7 @@ export function ListWithPanel({
         <ResizablePanel defaultSize="60%" minSize="30%" className="short:overflow-visible!">
           <section aria-label={panelTitle} className="flex h-full flex-col short:h-auto">
             <div
-              key={pathname}
+              key={address.pathname}
               data-scroll-pane="item"
               className="min-h-0 flex-1 overflow-y-auto overscroll-contain short:overflow-visible"
             >

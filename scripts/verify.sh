@@ -30,11 +30,11 @@ Usage: scripts/verify.sh [options]
   --skip-guards       Everything except the guards.
   --skip-integration  Skip the container stack and end-to-end tests.
   --design NAME       End-to-end tests in one design only (regular or compact); CI runs each in its own job.
-                      Without it they run once per design.
+                      Without it they run once per design. Regular runs on n8n 2 and Compact on n8n 3.
   --only PART         The guards (unless --skip-guards) and one part; CI runs each part in its own job:
                         checks       install, lint, types, unit tests, builds and the schema check
                         integration  images, a stack and every check on it, the server integration tests
-                                     and the queue checks (one stack, in the regular design)
+                                     and the queue checks on n8n 2 and n8n 3 (one stack, in the regular design)
                         e2e          images and the end-to-end tests, each design on a fresh stack
 EOF
 }
@@ -126,7 +126,7 @@ run_guards() {
       echo "Env files may be tracked only as *.example, with empty or placeholder values:"; echo "$env_files"; fail=1
     fi
 
-    compose_files="docker-compose.yml docker/docker-compose-dev.example.yml"
+    compose_files="docker-compose.yml docker/docker-compose-dev.example.yml docker/n8n3/docker-compose.yml"
     [ -f docker-compose-dev.yml ] && compose_files="$compose_files docker-compose-dev.yml"
     # shellcheck disable=SC2086
     if grep -nE "^[[:space:]]*build[[:space:]]*:" $compose_files; then
@@ -189,22 +189,48 @@ run_checks() {
     die "the schema in apps/server/src/db/schema.ts has changes without a migration; run drizzle-kit generate"
 }
 
-STACK_FILES=("$REPO_ROOT/docker/docker-compose-dev.example.yml" "$REPO_ROOT/docker/verify-proxy.yml")
+TEMPLATE="$REPO_ROOT/docker/docker-compose-dev.example.yml"
+STACK_FILES=()
+stack_files_for() {
+  STACK_FILES=("$TEMPLATE" "$REPO_ROOT/docker/verify-proxy.yml")
+  [ "$1" = regular ] || STACK_FILES+=("$REPO_ROOT/docker/n8n3/docker-compose.yml")
+}
 
 stack() {
+  local file files=()
+  for file in "${STACK_FILES[@]}"; do
+    files+=(-f "$file")
+  done
   N8N_OPS_IMAGE_TAG=verify N8N_OPS_PORT=0 \
-    docker compose -p "$PROJECT" --project-directory "$REPO_ROOT" -f "${STACK_FILES[0]}" -f "${STACK_FILES[1]}" "$@"
+    docker compose -p "$PROJECT" --project-directory "$REPO_ROOT" "${files[@]}" "$@"
+}
+
+stack_image_names() {
+  N8N_OPS_DATA_DIR=/unused stack config --images "$@" | grep -v '^n8n-ops-' | sort -u
 }
 
 STACK_IMAGES=()
 QUEUE_IMAGES=()
+N8N_IMAGES=()
 read_images() {
-  mapfile -t STACK_IMAGES < <(N8N_OPS_DATA_DIR=/unused stack config --images | grep -v '^n8n-ops-' | sort -u)
+  local design images
+  for design in "${DESIGNS[@]}"; do
+    stack_files_for "$design"
+    mapfile -t images < <(stack_image_names)
+    [ ${#images[@]} -gt 0 ] || die "could not read the external images of the $design design"
+    STACK_IMAGES+=("${images[@]}")
+  done
+  [ $INTEGRATION -eq 1 ] || return 0
+  for design in regular compact; do
+    stack_files_for "$design"
+    N8N_IMAGES+=("$(stack_image_names n8n)") || die "could not read the n8n image of the $design design"
+  done
+  # Without it docker/verify-queue.yml does not load, and the cleanup on exit would leave its containers.
+  export N8N_IMAGE="${N8N_IMAGES[0]}"
   mapfile -t QUEUE_IMAGES < <(docker compose -f "$REPO_ROOT/docker/verify-queue.yml" config --images |
     grep -v '^n8n-ops-' | sort -u)
-  if [ ${#STACK_IMAGES[@]} -eq 0 ] || [ ${#QUEUE_IMAGES[@]} -eq 0 ]; then
-    die "could not read the external images from the Compose files"
-  fi
+  [ ${#QUEUE_IMAGES[@]} -gt 0 ] || die "could not read the external images of the queue checks"
+  QUEUE_IMAGES+=("${N8N_IMAGES[@]}")
 }
 
 start_image_pulls() {
@@ -250,12 +276,14 @@ start_stack() {
   check_non_root "$PROJECT" server postgres worker
   check_socket_proxy "$PROJECT"
   check_socket_proxy_config "$PROJECT" "${STACK_FILES[@]}" || die "the socket proxy was not made from its Compose files"
-  local names
+  local names n8n_version
   names="$(stack exec -T -u node worker node -e 'console.log(Object.keys(process.env).join("\n"))')" ||
     die "could not read the names in the worker's environment"
   if grep -qxE '(DATABASE_URL|POSTGRES_PASSWORD|POSTGRES_USER)' <<<"$names"; then
     die "the worker has database credentials"
   fi
+  n8n_version="$(stack exec -T n8n n8n --version)" || die "could not read the version of the running n8n"
+  echo "    running n8n $n8n_version"
 }
 
 seed_design() {
@@ -315,7 +343,7 @@ run_checks_on_stack() {
     })()' "${refused[*]}" "${allowed[*]}" || die "the socket proxy allows commands in containers of other projects"
 
   info "Integration: the socket proxy check refuses a proxy made from other settings"
-  if (check_socket_proxy_config "$PROJECT" "${STACK_FILES[0]}") 2>/dev/null; then
+  if (check_socket_proxy_config "$PROJECT" "$TEMPLATE") 2>/dev/null; then
     die "check_socket_proxy_config accepts a socket proxy made from other settings"
   fi
   echo "    made from the template and docker/verify-proxy.yml, checked against the template alone: refused"
@@ -400,7 +428,13 @@ QUEUE_DONE=0
 run_queue_checks() {
   [ "$QUEUE_DONE" = 0 ] || return 0
   QUEUE_DONE=1
-  info "Integration: queue workers found next to the main and checked through the socket proxy"
+  for N8N_IMAGE in "${N8N_IMAGES[@]}"; do
+    check_queue
+  done
+}
+
+check_queue() {
+  info "Integration: queue workers of $N8N_IMAGE found next to the main and checked through the socket proxy"
   local q="${PROJECT}-queue" started=$SECONDS
   queue() { docker compose -p "$q" -f "$REPO_ROOT/docker/verify-queue.yml" "$@"; }
   wait_for_pulls "${QUEUE_IMAGES[@]}"
@@ -418,11 +452,11 @@ run_queue_checks() {
     stack exec -T -u node worker node -e '
       const r = JSON.parse(process.argv[1]); const w = (r.workers || [])[0] || {};
       console.log("    main " + r.source + " " + r.mode + ", list " + (r.discovery || {}).status + ", worker " + w.name + ": " + w.state);
-      const figures = w.version === r.version && w.uptimeSec > 0 && w.concurrency && w.concurrency.value === 10 &&
-        w.concurrency.from === "default" && (!w.memory || w.memory.used > 0);
+      const figures = w.version === r.version && w.version === process.argv[3] && w.uptimeSec > 0 && w.concurrency &&
+        w.concurrency.value === 10 && w.concurrency.from === "default" && (!w.memory || w.memory.used > 0);
       const whole = process.argv[2] !== "ready" || (r.main.ok && r.readiness.ok && r.queue !== null && figures);
       process.exit(r.source === "inside" && r.mode === "queue" && r.discovery && r.discovery.status === "ok" &&
-        r.discovery.found === 1 && w.state === process.argv[2] && whole ? 0 : 1)' "$report" "$want" ||
+        r.discovery.found === 1 && w.state === process.argv[2] && whole ? 0 : 1)' "$report" "$want" "${N8N_IMAGE##*:}" ||
       {
         echo "$report"
         queue down -v >/dev/null 2>&1
@@ -521,6 +555,7 @@ run_proxy_checks() {
 
 run_round() {
   local design="$1"
+  stack_files_for "$design"
   if [ $E2E -eq 1 ]; then
     info "End-to-end tests: $design design"
   else

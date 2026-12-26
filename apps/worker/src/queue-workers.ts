@@ -34,15 +34,15 @@ export type WorkerFigures = {
 
 export function figuresOf(details: WorkerCheckOutput["details"], flag: ConcurrencyFlag): WorkerFigures {
   if (!details) return {}
-  const { version, uptimeSec, memory, concurrencyEnv: env } = details
-  const known = version?.startsWith("2.") && env !== undefined && env !== "unknown" && flag !== "invalid"
+  const { version, uptimeSec, memory, concurrencyEnv: env, concurrencyDefault } = details
+  const known = version && concurrencyDefault && env !== undefined && env !== "unknown" && flag !== "invalid"
   const concurrency = !known
     ? undefined
     : typeof env === "number"
       ? { value: env, from: "env" as const }
       : typeof flag === "number"
         ? { value: flag, from: "flag" as const }
-        : { value: 10, from: "default" as const }
+        : { value: concurrencyDefault, from: "default" as const }
   return {
     ...(version ? { version } : {}),
     ...(uptimeSec !== undefined ? { uptimeSec } : {}),

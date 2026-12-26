@@ -56,7 +56,7 @@ Retention is set per destination: the newest archive of each of the last N days,
 
 ## Add n8n instances
 
-n8n-ops needs **n8n 2.14.0 or later**: it reads what each API key allows from `GET /api/v1/discover`.
+n8n-ops supports **n8n 2.14.0 or later and n8n 3**, and is tested on both. It reads what each API key allows from `GET /api/v1/discover`.
 
 Instances → Add instance opens a setup. First choose what the instance is for (health, monitoring and problems, the workflow map, moving workflows, Temporary access for agents, backup, restoring workflows); the next steps ask only for what those need and check each one: the API key and its scopes, the worker on the host and the main container, health, the Temporary access policy, the backup destinations. **Finish later** keeps the instance as Setup incomplete: it does nothing in the background and never alerts until its setup is completed and it is activated. Capabilities can be added to an active instance later (only the new checks run) or removed (no check; its history stays).
 

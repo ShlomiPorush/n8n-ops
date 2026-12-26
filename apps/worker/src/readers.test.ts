@@ -3,8 +3,11 @@ import { READERS } from "./inside.ts"
 import { figuresOf } from "./queue-workers.ts"
 
 type Read = (path: string) => string
-const { versionOf, uptimeOf, memoryOf } = new Function(`${READERS}; return { versionOf, uptimeOf, memoryOf }`)() as {
+const { versionOf, concurrencyDefaultOf, uptimeOf, memoryOf } = new Function(
+  `${READERS}; return { versionOf, concurrencyDefaultOf, uptimeOf, memoryOf }`,
+)() as {
   versionOf: (read: Read) => string | undefined
+  concurrencyDefaultOf: (read: Read) => number | undefined
   uptimeOf: (read: Read) => number | undefined
   memoryOf: (read: Read) => { used: number; limit: number | null } | undefined
 }
@@ -26,6 +29,24 @@ describe("versionOf", () => {
     expect(versionOf(files({ [pkg]: '{"version":"2.44.3-beta.1"}' }))).toBe("2.44.3-beta.1")
     expect(versionOf(files({ [pkg]: `{"version":"${"9".repeat(30)}.0.0"}` }))).toBeUndefined()
     expect(versionOf(files({ [pkg]: `{"version":"2.44.3-${"a".repeat(40)}"}` }))).toBeUndefined()
+  })
+})
+
+describe("concurrencyDefaultOf", () => {
+  const file = "/usr/local/lib/node_modules/n8n/dist/commands/worker.js"
+  const command = (declared: string, taken = "envConcurrency !== -1 ? envConcurrency : flags.concurrency") =>
+    files({ [file]: `const flagsSchema = {\n    concurrency: ${declared},\n};\nthis.concurrency = ${taken};\n` })
+  it.each(["zod_1", "v3_1"])("reads the default that the installed n8n declares, with its schemas from %s", (zod) => {
+    expect(concurrencyDefaultOf(command(`${zod}.z.number().int().default(10).describe('How many jobs')`))).toBe(10)
+    expect(concurrencyDefaultOf(command(`${zod}.z.number().int().default(25)`))).toBe(25)
+  })
+  it("says nothing when n8n declares or takes the setting in another way, or has no such file", () => {
+    expect(concurrencyDefaultOf(command("zod_1.z.number().int().optional()"))).toBeUndefined()
+    expect(concurrencyDefaultOf(command("zod_1.z.number().int().default(DEFAULT)"))).toBeUndefined()
+    expect(
+      concurrencyDefaultOf(command("zod_1.z.number().int().default(10)", "flags.concurrency ?? envConcurrency")),
+    ).toBeUndefined()
+    expect(concurrencyDefaultOf(files({}))).toBeUndefined()
   })
 })
 
@@ -155,16 +176,18 @@ describe("memoryOf", () => {
 })
 
 describe("figuresOf", () => {
-  const details = { version: "2.44.3", uptimeSec: 60, concurrencyEnv: "absent" as const }
-  it("takes the variable, then the flag, then n8n's default of 10, for n8n 2", () => {
+  const details = { version: "3.7.4", uptimeSec: 60, concurrencyEnv: "absent" as const, concurrencyDefault: 10 }
+  it("takes the variable, then the flag, then the default of the installed n8n", () => {
     expect(figuresOf({ ...details, concurrencyEnv: 7 }, 5).concurrency).toEqual({ value: 7, from: "env" })
     expect(figuresOf(details, 5).concurrency).toEqual({ value: 5, from: "flag" })
     expect(figuresOf(details, undefined).concurrency).toEqual({ value: 10, from: "default" })
+    expect(figuresOf({ ...details, concurrencyDefault: 25 }, undefined).concurrency?.value).toBe(25)
   })
   it("gives no concurrency it cannot be sure of", () => {
     expect(figuresOf({ ...details, concurrencyEnv: "unknown" }, 5).concurrency).toBeUndefined()
     expect(figuresOf(details, "invalid").concurrency).toBeUndefined()
-    expect(figuresOf({ ...details, version: "1.99.0" }, 5).concurrency).toBeUndefined()
+    expect(figuresOf({ ...details, concurrencyDefault: undefined, concurrencyEnv: 7 }, 5).concurrency).toBeUndefined()
+    expect(figuresOf({ ...details, concurrencyDefault: undefined }, 5).concurrency).toBeUndefined()
     expect(figuresOf({ ...details, version: undefined }, 5).concurrency).toBeUndefined()
   })
 })

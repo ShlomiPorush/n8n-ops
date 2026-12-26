@@ -1,0 +1,5 @@
+# The n8n 3 that scripts/verify.sh tests beside the n8n 2 of docker/docker-compose-dev.example.yml, which it overrides.
+# In a folder of its own, because Dependabot treats one image in one folder as one dependency with one version.
+services:
+  n8n:
+    image: n8nio/n8n:3.7.4

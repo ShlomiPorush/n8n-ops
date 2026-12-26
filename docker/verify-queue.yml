@@ -1,9 +1,10 @@
 # A disposable n8n in queue mode for scripts/verify.sh: a main and one queue worker on the official image, sharing a
 # PostgreSQL database, Redis and the encryption key. The verification stack's worker finds the queue worker next to
-# the main and checks it through the stack's socket proxy. Started and removed by scripts/verify.sh only, which makes the
-# key and the database password new for each run in its env directory (docker/env/queue-*.env.example).
+# the main and checks it through the stack's socket proxy. Started and removed by scripts/verify.sh only, once for each
+# n8n version it tests (N8N_IMAGE), which makes the key and the database password new for each run in its env directory
+# (docker/env/queue-*.env.example).
 x-n8n: &n8n
-  image: n8nio/n8n:2.44.3
+  image: ${N8N_IMAGE}
   env_file:
     - path: ${N8N_OPS_ENV_DIR:?N8N_OPS_ENV_DIR is set by scripts/verify.sh}/queue-n8n.env
       required: false

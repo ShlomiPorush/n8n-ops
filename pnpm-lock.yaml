@@ -219,8 +219,8 @@ importers:
         specifier: 4.3.0
         version: 4.3.0
       ssh2:
-        specifier: 1.17.0
-        version: 1.17.0
+        specifier: 2.0.0
+        version: 2.0.0
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -3986,9 +3986,9 @@ packages:
     resolution: {integrity: sha512-UjgapumWlbMhkBgzT7Ykc5YXUT46F0iKu8SGXq0bcwP5dz/h0Plj6enJqjz1Zbq2l5WaqYnrVbwWOWMyF3F47g==}
     engines: {node: '>=0.10.0'}
 
-  ssh2@1.17.0:
-    resolution: {integrity: sha512-wPldCk3asibAjQ/kziWQQt1Wh3PgDFpC0XpwclzKcdT1vql6KeYxf5LIt4nlFkUeR8WuphYMKqUA56X4rjbfgQ==}
-    engines: {node: '>=10.16.0'}
+  ssh2@2.0.0:
+    resolution: {integrity: sha512-Ha+KaFFB3eUkue711s80yOd+7dBmnQQQnkXIpoStT/Fa74IfQlhUV4HLT8Xf8wXVhjYnzGDSLSzpjlIpLlVRiQ==}
+    engines: {node: '>=16.0.0'}
 
   statuses@1.5.0:
     resolution: {integrity: sha512-OpZ3zP+jT1PI7I8nemJX4AKmAX070ZkYPVWV/AaKTJl+tXCTGyVdC1a4SL8RUQYEwk/f34ZX8UTykN68FwrqAA==}
@@ -7794,7 +7794,7 @@ snapshots:
 
   source-map@0.6.1: {}
 
-  ssh2@1.17.0:
+  ssh2@2.0.0:
     dependencies:
       asn1: 0.2.6
       bcrypt-pbkdf: 1.0.2

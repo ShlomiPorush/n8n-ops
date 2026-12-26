@@ -221,15 +221,7 @@ export type WorkflowSummary = {
 }
 
 export type ChangeKind =
-  | "definition"
-  | "layout"
-  | "settings"
-  | "name"
-  | "description"
-  | "staticData"
-  | "pinData"
-  | "published"
-  | "archived"
+  "definition" | "layout" | "settings" | "name" | "description" | "staticData" | "pinData" | "published" | "archived"
 
 export type Comparison =
   | {

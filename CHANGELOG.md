@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **The server carries better-auth 1.7.31, oidc-provider 9.16.2, Nodemailer 10.6.8 and postgres 4.3.0**, the libraries behind sign-in, the agents' connections, email and the database connection. An installation needs no change. After a two-factor reset, adding a passkey may ask you to sign in again if you signed in more than 24 hours ago. This can happen only when the maximum session length in Settings → Sign-in security is above 24 hours; the default is 12.
+- **Some icons and menus come from newer versions of the UI libraries.** The Send and Unlink icons on the Telegram pages are drawn a little differently.
+
 ## [0.22.3] - 2026-12-16
 
 ### Fixed

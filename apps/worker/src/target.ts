@@ -41,8 +41,7 @@ function rank(c: ListedContainer): number {
 }
 
 export type Resolved =
-  | { ok: true; name: string; state: ContainerState }
-  | { ok: false; reason: string; refused?: Refusal }
+  { ok: true; name: string; state: ContainerState } | { ok: false; reason: string; refused?: Refusal }
 
 export function pickReplica(list: ListedContainer[], t: ServiceTarget): Resolved {
   const labelled = list.filter(

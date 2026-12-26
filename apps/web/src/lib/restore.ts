@@ -4,15 +4,7 @@ export type RestoreStatus = "previewed" | "pending" | "done" | "failed" | "unkno
 export type StepStatus = "todo" | "done" | "failed" | "unknown"
 
 export type ChangeKind =
-  | "definition"
-  | "layout"
-  | "settings"
-  | "name"
-  | "description"
-  | "staticData"
-  | "pinData"
-  | "published"
-  | "archived"
+  "definition" | "layout" | "settings" | "name" | "description" | "staticData" | "pinData" | "published" | "archived"
 
 export type WorkflowSummary = {
   id: string

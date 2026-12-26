@@ -72,7 +72,7 @@ services:
         condition: service_healthy
 
   postgres:
-    image: postgres:18.7-bookworm
+    image: postgres:19.0-bookworm
     container_name: n8n-ops-postgres
     security_opt:
       - no-new-privileges:true

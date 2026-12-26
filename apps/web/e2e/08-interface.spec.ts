@@ -125,6 +125,84 @@ for (const width of [1440, 390])
     }
   })
 
+test("Clear filters by keyboard moves the focus to the search while the page is still settling", async () => {
+  let answer = () => {}
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  const rows = (url: URL) => url.pathname === "/api/problems/rows"
+  await page.route(rows, async (route) => {
+    await asked
+    await route.continue()
+  })
+  try {
+    await page.goto("/problems?status=open&q=ERP")
+    await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible()
+    await page.evaluate(() => {
+      new MutationObserver((_, watch) => {
+        if (!document.querySelector('[data-href][aria-current="true"]')) return
+        watch.disconnect()
+        const clear = [...document.querySelectorAll("button")].find((b) => b.textContent === "Clear filters")
+        clear?.focus()
+        clear?.click()
+      }).observe(document.body, { subtree: true, childList: true, attributes: true })
+    })
+    answer()
+    await expect(page).not.toHaveURL(/[?&]q=/)
+    const box = page.locator('[data-slot="filter-bar"] input[type="search"]')
+    await expect(box).toBeFocused()
+    await expect(box).toHaveValue("")
+  } finally {
+    answer()
+    await page.unroute(rows)
+  }
+})
+
+test("a search stays in the address when the open problem finishes loading at the same moment", async () => {
+  let answer = () => {}
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  const detail = (url: URL) => /^\/api\/problems\/[0-9a-f-]{36}$/.test(url.pathname)
+  await page.route(detail, async (route) => {
+    await asked
+    await route.continue()
+  })
+  try {
+    await page.goto("/problems?status=open")
+    await expect(page).toHaveURL(/[?&]tab=overview/)
+    await expect(page.getByText("Loading the problem…")).toBeVisible()
+    const box = page.getByLabel("Search workflow, target or error")
+    await page.getByRole("button", { name: "Search problems", exact: true }).click()
+    await expect(box).toBeFocused()
+    const scheduled = await page.evaluateHandle(() => {
+      const send = MessagePort.prototype.postMessage
+      const waiting: (() => void)[] = []
+      MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown) {
+        waiting.push(() => send.call(this, message))
+      }
+      return {
+        resume: () => {
+          MessagePort.prototype.postMessage = send
+          for (const go of waiting) go()
+        },
+      }
+    })
+    await box.fill("Sync")
+    await expect(page).toHaveURL(/[?&]q=Sync/)
+    await expect(page.locator('main a[href*="section="]').first()).toHaveAttribute("href", /[?&]q=Sync/)
+    answer()
+    await expect(page.getByText("Loading the problem…")).toHaveCount(0)
+    await scheduled.evaluate((s) => s.resume())
+    await expect(page).not.toHaveURL(/[?&]tab=/)
+    await expect(page).toHaveURL(/[?&]q=Sync/)
+    await expect(box).toHaveValue("Sync")
+  } finally {
+    answer()
+    await page.unroute(detail)
+  }
+})
+
 test("Clear filters drops a search typed but not sent yet, so it does not come back (SR-9)", async () => {
   await page.goto("/workflows")
   await page.getByRole("button", { name: /^Instance:/ }).click()

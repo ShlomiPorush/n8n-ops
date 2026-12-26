@@ -453,7 +453,7 @@ export function FilterBar({
   const field = React.useRef<HTMLDivElement>(null)
   const searchButton = React.useRef<HTMLButtonElement>(null)
   const opened = React.useRef(false)
-  const focusNext = React.useRef<"field" | "button" | null>(null)
+  const [focusNext, setFocusNext] = React.useState<{ to: "field" | "button" } | null>(null)
   useFirstRowOnChange(bar, listKey, loading)
   const searchOpen = expanded || hasText
   const needs = React.useRef({ open: [] as (number | undefined)[], closed: [] as (number | undefined)[] })
@@ -563,11 +563,9 @@ export function FilterBar({
     firstControl(panel.current)?.focus()
   }, [open])
   React.useEffect(() => {
-    const to = focusNext.current
-    focusNext.current = null
-    if (to === "field") field.current?.querySelector("input")?.focus()
-    else if (to === "button") searchButton.current?.focus()
-  })
+    if (focusNext?.to === "field") field.current?.querySelector("input")?.focus()
+    else if (focusNext?.to === "button") searchButton.current?.focus()
+  }, [focusNext])
   React.useEffect(() => {
     const el = bar.current
     if (!el) return
@@ -590,7 +588,7 @@ export function FilterBar({
       if (e.key !== "Escape" || live.current.level === 0 || !inField(e.target)) return
       if ((e.target as HTMLInputElement).value !== "") return
       setExpanded(false)
-      focusNext.current = "button"
+      setFocusNext({ to: "button" })
     }
     el.addEventListener("focusin", onIn)
     el.addEventListener("focusout", onOut)
@@ -663,7 +661,7 @@ export function FilterBar({
               aria-label={searchName}
               title={searchName}
               onClick={() => {
-                focusNext.current = "field"
+                setFocusNext({ to: "field" })
                 setExpanded(true)
               }}
               className={toolButton()}
@@ -748,7 +746,7 @@ export function FilterBar({
                 onClear()
                 const byKeyboard = e.detail === 0
                 if (byKeyboard) {
-                  focusNext.current = "field"
+                  setFocusNext({ to: "field" })
                   setExpanded(true)
                 }
               }}

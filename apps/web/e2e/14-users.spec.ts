@@ -252,7 +252,7 @@ test("a user limited to one instance is signed out and then sees only that insta
   await expect(user).toHaveURL(/\/login\?.*next=%2Finstances/)
   await signInAsUser()
   await user.getByLabel("Two-factor code").fill(await freshTotp(secret))
-  await expect(user).toHaveURL(/\/instances$/)
+  await expect(user).toHaveURL(new RegExp(`/instances/${kept.id}$`))
   const seen = (await (await user.request.get("/api/instances")).json()) as { instances: { name: string }[] }
   expect(seen.instances.map((i) => i.name)).toEqual([kept.name])
   const other = all.instances.find((i) => i.id !== kept.id)

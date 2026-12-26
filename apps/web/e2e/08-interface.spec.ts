@@ -125,6 +125,39 @@ for (const width of [1440, 390])
     }
   })
 
+test("Clear filters by keyboard moves the focus to the search while the page is still settling", async () => {
+  let answer = () => {}
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  const rows = (url: URL) => url.pathname === "/api/problems/rows"
+  await page.route(rows, async (route) => {
+    await asked
+    await route.continue()
+  })
+  try {
+    await page.goto("/problems?status=open&q=ERP")
+    await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible()
+    await page.evaluate(() => {
+      new MutationObserver((_, watch) => {
+        if (!document.querySelector('[aria-current="true"]')) return
+        watch.disconnect()
+        const clear = [...document.querySelectorAll("button")].find((b) => b.textContent === "Clear filters")
+        clear?.focus()
+        clear?.click()
+      }).observe(document.body, { subtree: true, childList: true, attributes: true })
+    })
+    answer()
+    await expect(page).not.toHaveURL(/[?&]q=/)
+    const box = page.locator('[data-slot="filter-bar"] input[type="search"]')
+    await expect(box).toBeFocused()
+    await expect(box).toHaveValue("")
+  } finally {
+    answer()
+    await page.unroute(rows)
+  }
+})
+
 test("a search stays in the address when the open problem finishes loading at the same moment", async () => {
   let answer = () => {}
   const asked = new Promise<void>((resolve) => {

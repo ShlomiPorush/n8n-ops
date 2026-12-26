@@ -31,11 +31,15 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: docker-compose
-    directories: [/, /docker]
+    directories: [/, /docker, /docker/n8n3]
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    # n8n 2 and n8n 3 are both tested, each in its own folder. A major update would replace one with the other.
+    ignore:
+      - dependency-name: n8nio/n8n
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types: [minor, patch]

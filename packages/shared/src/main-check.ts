@@ -52,6 +52,7 @@ export const workerCheckOutput = z.object({
         .union([z.number().int(), z.literal("absent"), z.literal("unknown")])
         .optional()
         .catch(undefined),
+      concurrencyDefault: z.number().int().min(1).max(10000).optional().catch(undefined),
     })
     .optional()
     .catch(undefined),

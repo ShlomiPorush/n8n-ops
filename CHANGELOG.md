@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **n8n-ops supports n8n 3 as well as n8n 2.14.0 or later**, and every release is tested on both. n8n 3 removed some nodes: a workflow that uses one can fail after a restore or a move from an n8n 2 instance to an n8n 3 instance, and n8n-ops does not warn about it.
+
 ### Changed
 
 - **The server carries better-auth 1.7.31, oidc-provider 9.16.2, Nodemailer 10.6.8 and postgres 4.3.0**, the libraries behind sign-in, the agents' connections, email and the database connection. An installation needs no change. After a two-factor reset, adding a passkey may ask you to sign in again if you signed in more than 24 hours ago. This can happen only when the maximum session length in Settings → Sign-in security is above 24 hours; the default is 12.
@@ -12,6 +16,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - **A search on the Problems page is no longer lost while the open problem loads.** When the problem beside the list finished loading just as the search was sent, the search text was cleared and the list stayed unfiltered.
+- **The Health tab shows how many jobs a queue worker of n8n 3 runs at once.** The figure was shown for n8n 2 only. It needs the new version of the n8n-ops worker on the n8n host.
 
 ## [0.22.3] - 2026-12-16
 

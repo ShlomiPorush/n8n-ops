@@ -141,6 +141,14 @@ function versionOf(read) {
     return typeof v === "string" && /^(?=.{5,40}$)[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}([-+.][0-9A-Za-z.+-]*)?$/.test(v) ? v : undefined
   } catch (e) { return undefined }
 }
+function concurrencyDefaultOf(read) {
+  try {
+    const command = read("/usr/local/lib/node_modules/n8n/dist/commands/worker.js")
+    const flag = /\bconcurrency: [\w$]+\.z\.number\(\)\.int\(\)\.default\(([0-9]+)\)/.exec(command)
+    const variableFirst = command.includes("envConcurrency !== -1 ? envConcurrency : flags.concurrency")
+    return flag && variableFirst ? Number(flag[1]) : undefined
+  } catch (e) { return undefined }
+}
 function uptimeOf(read) {
   try {
     if (read("/proc/1/cgroup") !== read("/proc/self/cgroup")) return undefined
@@ -200,6 +208,7 @@ try {
     uptimeSec: uptimeOf(read),
     memory: memoryOf(read),
     concurrencyEnv: limit.unknown ? "unknown" : n === undefined || isNaN(n) || n === -1 ? "absent" : n,
+    concurrencyDefault: concurrencyDefaultOf(read),
   }
 } catch (e) {}
 const active = flag("QUEUE_HEALTH_CHECK_ACTIVE", false)

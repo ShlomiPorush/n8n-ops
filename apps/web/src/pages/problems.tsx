@@ -513,7 +513,7 @@ export function ProblemsPage() {
     if (v && !(k === "instance" && v === "all")) next.set(k, v)
     else next.delete(k)
     if (k === "status") next.delete("section")
-    setParams(next, { replace: true })
+    setParams(next, { replace: true, flushSync: true })
   }
   const sectionLink = (s: OpenSection | null) => {
     const next = new URLSearchParams(params)
@@ -524,7 +524,7 @@ export function ProblemsPage() {
   }
   const listSearch = withoutTab(params)
   const at = (pid: string, workflow?: string) => problemPath(pid, listSearch, workflow)
-  const open = (pid: string, workflow?: string) => navigate(problemPath(pid, withoutTab(currentParams()), workflow))
+  const open = (pid: string, workflow?: string) => navigate(problemPath(pid, currentParams().toString(), workflow))
   const shown = rows.data?.items.length
   const total = rows.data?.total ?? 0
   const filtered = instance !== "all" || q !== "" || section !== null
@@ -585,7 +585,7 @@ export function ProblemsPage() {
                 next.delete("instance")
                 next.delete("q")
                 next.delete("section")
-                setParams(next, { replace: true })
+                setParams(next, { replace: true, flushSync: true })
               }
             : undefined
         }
@@ -637,7 +637,7 @@ export function ProblemsPage() {
       list={list}
       panelTitle="Problem"
       panel={id ? <ProblemDetail id={id} /> : null}
-      onClose={() => navigate(`/problems${withoutWorkflow(listSearch)}`)}
+      onClose={() => navigate(`/problems${withoutWorkflow(withoutTab(currentParams()))}`)}
     />
   )
 }

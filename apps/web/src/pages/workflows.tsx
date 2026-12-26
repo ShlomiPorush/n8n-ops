@@ -125,7 +125,7 @@ export function WorkflowsPage() {
     const next = currentParams()
     if (v && !(k === "instance" && v === "all")) next.set(k, v)
     else next.delete(k)
-    setParams(next, { replace: true })
+    setParams(next, { replace: true, flushSync: true })
   }
   const query = new URLSearchParams({ ...(q ? { q } : {}), ...(instance !== "all" ? { instance } : {}) })
   const data = useApi<MapData>(`/workflows?${query}`, { keepRows: true })
@@ -253,7 +253,7 @@ export function WorkflowsPage() {
             </>
           ) : undefined
         }
-        onClear={filtered ? () => setParams(new URLSearchParams(), { replace: true }) : undefined}
+        onClear={filtered ? () => setParams(new URLSearchParams(), { replace: true, flushSync: true }) : undefined}
       />
 
       {view === "failed" ? (

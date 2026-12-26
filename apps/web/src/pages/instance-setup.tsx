@@ -235,14 +235,10 @@ function ExistingSetup({ id }: { id: string }) {
   const choosing = Boolean(s && !draft && add.length === 0)
   const current: StepKey | null = choosing ? "basics" : asked && steps.includes(asked) ? asked : null
 
-  const go = (step: StepKey, more: Record<string, string | null> = {}) => {
+  const go = (step: StepKey) => {
     setTaken((t) => (t.includes(step) ? t : [...t, step]))
     const next = currentParams()
     next.set("step", step)
-    for (const [k, v] of Object.entries(more)) {
-      if (v === null) next.delete(k)
-      else next.set(k, v)
-    }
     setParams(next, { replace: true })
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: pins the step once the setup has been read

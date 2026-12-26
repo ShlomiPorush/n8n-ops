@@ -140,7 +140,7 @@ test("Clear filters by keyboard moves the focus to the search while the page is 
     await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible()
     await page.evaluate(() => {
       new MutationObserver((_, watch) => {
-        if (!document.querySelector('[aria-current="true"]')) return
+        if (!document.querySelector('[data-href][aria-current="true"]')) return
         watch.disconnect()
         const clear = [...document.querySelectorAll("button")].find((b) => b.textContent === "Clear filters")
         clear?.focus()
@@ -190,6 +190,7 @@ test("a search stays in the address when the open problem finishes loading at th
     })
     await box.fill("Sync")
     await expect(page).toHaveURL(/[?&]q=Sync/)
+    await expect(page.locator('main a[href*="section="]').first()).toHaveAttribute("href", /[?&]q=Sync/)
     answer()
     await expect(page.getByText("Loading the problem…")).toHaveCount(0)
     await scheduled.evaluate((s) => s.resume())

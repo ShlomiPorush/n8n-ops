@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-27
+
 ### Added
 
 - **n8n-ops supports n8n 3 as well as n8n 2.14.0 or later**, and every release is tested on both. n8n 3 removed some nodes: a workflow that uses one can fail after a restore or a move from an n8n 2 instance to an n8n 3 instance, and n8n-ops does not warn about it.

@@ -20,7 +20,7 @@
     "better-auth": "1.7.31",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.26",
-    "nodemailer": "10.6.8",
+    "nodemailer": "11.1.0",
     "oidc-provider": "9.16.2",
     "postgres": "4.3.0",
     "ssh2": "1.17.0",

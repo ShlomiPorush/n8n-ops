@@ -15,6 +15,6 @@
   },
   "dependencies": {
     "@n8n-ops/shared": "workspace:*",
-    "age-encryption": "0.3.1"
+    "age-encryption": "0.4.0"
   }
 }
